@@ -56,7 +56,9 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
     const html = await res.text();
     const sizeKb = Math.round((Buffer.byteLength(html, "utf8") / 1024) * 10) / 10;
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim().replace(/.slice(0, 60)amp;/g, "\.slice(0, 60)").slice(0, 60) : "بدون عنوان";
+    const title = titleMatch
+      ? titleMatch[1].replace(/\s+/g, " ").replace(/&amp;/g, "&").trim().slice(0, 60)
+      : "بدون عنوان";
     const vercelCache = res.headers.get("x-vercel-cache") || "N/A";
     const matchedCrash = CRASH_SIGNATURES.find((sig) => html.includes(sig));
 
@@ -67,7 +69,7 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
     if (latencyMs >= 2000) warnings.push(`استجابة بطيئة (${latencyMs}ms)`);
     if (vercelCache === "MISS" && latencyMs >= 1500) warnings.push("الصفحة غير مخبأة في الكاش (Cache MISS)");
     if (sizeKb < 1) warnings.push("حجم الصفحة صغير جداً بشكل غير طبيعي");
-    if (html.includes("\uFFFD")) warnings.push("يوجد رموز ترميز مكسورة () في النص العربي");
+    if (html.includes("\uFFFD")) warnings.push("يوجد رموز ترميز مكسورة في النص العربي");
 
     if (!res.ok || matchedCrash) {
       return {
@@ -81,9 +83,7 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
         sizeKb,
         vercelCache,
         warnings,
-        error: matchedCrash
-          ? `عطل في السيرفر: ${matchedCrash}`
-          : `HTTP ${res.status} ${res.statusText}`,
+        error: matchedCrash ? `عطل في السيرفر: ${matchedCrash}` : `HTTP ${res.status} ${res.statusText}`,
       };
     }
 
