@@ -12,6 +12,10 @@ export function approvalKeyboard(taskId: string) {
   };
 }
 
+function cleanText(text: string): string {
+  return text.replace(/\*\*/g, "").replace(/`/g, "").slice(0, 4000);
+}
+
 export async function sendTelegramMessage(
   chatId: string | number,
   text: string,
@@ -22,7 +26,7 @@ export async function sendTelegramMessage(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       chat_id: chatId,
-      text: text.slice(0, 4000),
+      text: cleanText(text),
       reply_markup: replyMarkup,
     }),
   });
