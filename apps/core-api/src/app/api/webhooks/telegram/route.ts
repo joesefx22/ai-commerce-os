@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (userText === "/test_gemini") {
-    const candidates = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-pro"];
+    const candidates = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-pro-latest"];
     const report: string[] = [];
 
     for (const model of candidates) {

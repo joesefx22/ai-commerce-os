@@ -94,7 +94,7 @@ export async function routeAI(
       { name: "Groq", fn: () => callGroq(system, safeUser) },
     ],
     tier3: [
-      { name: "Gemini-3.5-Pro", fn: () => callGemini("gemini-3.5-pro", system, safeUser) },
+      { name: "Gemini-Pro-Latest", fn: () => callGemini("gemini-pro-latest", system, safeUser) },
       { name: "Gemini-3.5-Flash", fn: () => callGemini("gemini-3.5-flash", system, safeUser) },
       { name: "Gemini-3.5-Flash-Lite", fn: () => callGemini("gemini-3.5-flash-lite", system, safeUser) },
       { name: "Groq", fn: () => callGroq(system, safeUser) },
