@@ -5,6 +5,11 @@ interface AIResult {
   provider: string;
 }
 
+interface GeminiModelItem {
+  name?: string;
+  supportedGenerationMethods?: string[];
+}
+
 async function callGroq(system: string, user: string): Promise<string> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error("Missing GROQ_API_KEY");
@@ -30,40 +35,45 @@ async function callGroq(system: string, user: string): Promise<string> {
   return data.choices?.[0]?.message?.content?.trim() || "";
 }
 
-async function callGemini(model: string, system: string, user: string): Promise<string> {
+export async function callGemini(model: string, system: string, user: string): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("Missing GEMINI_API_KEY");
 
-  const endpoints = apiKey.startsWith("AQ.")
-    ? [
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${apiKey}`,
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-      ]
-    : [
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-      ];
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: "user", parts: [{ text: user }] }],
+    }),
+  });
 
-  let lastError = "";
-  for (const url of endpoints) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-      }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
-      if (text) return text;
-    } else {
-      lastError = `Gemini (${model}) HTTP ${res.status}: ${await res.text()}`;
-    }
+  if (!res.ok) {
+    throw new Error(`Gemini (${model}) HTTP ${res.status}: ${(await res.text()).slice(0, 250)}`);
   }
 
-  throw new Error(lastError || `Gemini (${model}) returned empty response`);
+  const data = await res.json();
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+  if (!text) throw new Error(`Gemini (${model}) returned empty response`);
+  return text;
+}
+
+export async function listGeminiModels(): Promise<string[]> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return [];
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
+  );
+  if (!res.ok) return [];
+  const data = await res.json();
+  const items: GeminiModelItem[] = Array.isArray(data.models) ? data.models : [];
+
+  return items
+    .filter((m) => m.supportedGenerationMethods?.includes("generateContent") && m.name)
+    .map((m) => String(m.name).replace(/^models\//, ""))
+    .filter((name) => name.startsWith("gemini-"));
 }
 
 export async function routeAI(
@@ -71,21 +81,22 @@ export async function routeAI(
   system: string,
   user: string
 ): Promise<AIResult> {
-  // فلترة السياق: قص أي مدخل ضخم لحماية التوكنز (Context Hygiene)
   const safeUser = user.length > 8000 ? user.slice(0, 8000) + "\n...[تم اختصار النص]" : user;
 
   const plans: Record<ModelTier, Array<{ name: string; fn: () => Promise<string> }>> = {
     tier1: [
       { name: "Groq", fn: () => callGroq(system, safeUser) },
-      { name: "Gemini-2.5-Flash", fn: () => callGemini("gemini-2.5-flash", system, safeUser) },
+      { name: "Gemini-3.5-Flash-Lite", fn: () => callGemini("gemini-3.5-flash-lite", system, safeUser) },
     ],
     tier2: [
-      { name: "Gemini-2.5-Flash", fn: () => callGemini("gemini-2.5-flash", system, safeUser) },
+      { name: "Gemini-3.5-Flash", fn: () => callGemini("gemini-3.5-flash", system, safeUser) },
+      { name: "Gemini-3.5-Flash-Lite", fn: () => callGemini("gemini-3.5-flash-lite", system, safeUser) },
       { name: "Groq", fn: () => callGroq(system, safeUser) },
     ],
     tier3: [
-      { name: "Gemini-2.5-Pro", fn: () => callGemini("gemini-2.5-pro", system, safeUser) },
-      { name: "Gemini-2.5-Flash", fn: () => callGemini("gemini-2.5-flash", system, safeUser) },
+      { name: "Gemini-3.5-Pro", fn: () => callGemini("gemini-3.5-pro", system, safeUser) },
+      { name: "Gemini-3.5-Flash", fn: () => callGemini("gemini-3.5-flash", system, safeUser) },
+      { name: "Gemini-3.5-Flash-Lite", fn: () => callGemini("gemini-3.5-flash-lite", system, safeUser) },
       { name: "Groq", fn: () => callGroq(system, safeUser) },
     ],
   };

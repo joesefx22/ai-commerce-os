@@ -11,6 +11,11 @@ export interface SiteCheckResult {
   status: number;
   latencyMs: number;
   slow: boolean;
+  speedGrade: "ممتاز" | "متوسط" | "بطيء";
+  title: string;
+  sizeKb: number;
+  vercelCache: string;
+  warnings: string[];
   error?: string;
 }
 
@@ -33,6 +38,7 @@ const CRASH_SIGNATURES = [
   "FUNCTION_INVOCATION_FAILED",
   "500: INTERNAL_SERVER_ERROR",
   "Application error: a server-side exception",
+  "NEXT_HTTP_ERROR_FALLBACK;404",
 ];
 
 export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckResult> {
@@ -48,7 +54,20 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
 
     const latencyMs = Date.now() - started;
     const html = await res.text();
+    const sizeKb = Math.round((Buffer.byteLength(html, "utf8") / 1024) * 10) / 10;
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim().slice(0, 60) : "بدون عنوان";
+    const vercelCache = res.headers.get("x-vercel-cache") || "N/A";
     const matchedCrash = CRASH_SIGNATURES.find((sig) => html.includes(sig));
+
+    const speedGrade: "ممتاز" | "متوسط" | "بطيء" =
+      latencyMs < 800 ? "ممتاز" : latencyMs < 2000 ? "متوسط" : "بطيء";
+
+    const warnings: string[] = [];
+    if (latencyMs >= 2000) warnings.push(`استجابة بطيئة (${latencyMs}ms)`);
+    if (vercelCache === "MISS" && latencyMs >= 1500) warnings.push("الصفحة غير مخبأة في الكاش (Cache MISS)");
+    if (sizeKb < 1) warnings.push("حجم الصفحة صغير جداً بشكل غير طبيعي");
+    if (html.includes("")) warnings.push("يوجد رموز ترميز مكسورة () في النص العربي");
 
     if (!res.ok || matchedCrash) {
       return {
@@ -56,9 +75,14 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
         ok: false,
         status: res.status,
         latencyMs,
-        slow: latencyMs > 4000,
+        slow: true,
+        speedGrade: "بطيء",
+        title,
+        sizeKb,
+        vercelCache,
+        warnings,
         error: matchedCrash
-          ? `Detected crash signature: ${matchedCrash}`
+          ? `عطل في السيرفر: ${matchedCrash}`
           : `HTTP ${res.status} ${res.statusText}`,
       };
     }
@@ -68,7 +92,12 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
       ok: true,
       status: res.status,
       latencyMs,
-      slow: latencyMs > 4000,
+      slow: latencyMs >= 2000,
+      speedGrade,
+      title,
+      sizeKb,
+      vercelCache,
+      warnings,
     };
   } catch (err) {
     return {
@@ -77,6 +106,11 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
       status: 0,
       latencyMs: Date.now() - started,
       slow: true,
+      speedGrade: "بطيء",
+      title: "غير متاح",
+      sizeKb: 0,
+      vercelCache: "N/A",
+      warnings: ["فشل الاتصال بالموقع"],
       error: err instanceof Error ? err.message : String(err),
     };
   }

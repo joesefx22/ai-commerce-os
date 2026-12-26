@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { routeAI, transcribeVoice } from "@/lib/ai/router";
+import { callGemini, listGeminiModels, routeAI, transcribeVoice } from "@/lib/ai/router";
 import { checkAllSites, MONITORED_SITES } from "@/lib/sites";
 import {
   answerCallbackQuery,
@@ -68,10 +68,10 @@ export async function POST(req: NextRequest) {
       `أهلاً بك في غرفة عمليات AI Commerce OS 🚀
 
 الأوامر الجاهزة:
-• /check — فحص حي لمواقعك الآن (السرعة والحالة)
-• /sites — عرض قائمة المواقع تحت المراقبة
-• /status — فحص حالة المفاتيح
-• /test_gemini — اختبار مباشر لمفتاح Gemini
+• /check — تقرير فحص عميق لمواقعك الآن
+• /sites — عرض قائمة المواقع المربوطة
+• /test_gemini — فحص موديلات Gemini المتاحة لمفتاحك
+• /status — حالة النظام والمفاتيح
 • /test_alert — محاكاة عطل موقع
 • أو ابعت أي أمر نصي أو فويس نوت بالمصري.`
     );
@@ -82,69 +82,62 @@ export async function POST(req: NextRequest) {
     const list = MONITORED_SITES.map(
       (s, i) => `${i + 1}) ${s.name}\n   ${s.url}\n   (${s.stackHint})`
     ).join("\n\n");
-    await sendTelegramMessage(chatId, `🌐 المواقع المربوطة بالمراقبة:\n\n${list}`);
+    await sendTelegramMessage(chatId, `🌐 المواقع تحت المراقبة:\n\n${list}`);
     return NextResponse.json({ ok: true });
   }
 
   if (userText === "/check") {
     const results = await checkAllSites();
-    const lines = results.map((r) => {
-      const icon = !r.ok ? "🚨" : r.slow ? "⚠️" : "✅";
-      const state = !r.ok
-        ? `عطل (${r.error})`
-        : r.slow
-          ? `بطيء (${r.latencyMs}ms)`
-          : `شغال تمام (${r.status} | ${r.latencyMs}ms)`;
-      return `${icon} ${r.site.name}\n   الحالة: ${state}\n   الرابط: ${r.site.url}`;
+    const cards = results.map((r) => {
+      const icon = !r.ok ? "🚨" : r.warnings.length > 0 ? "⚠️" : "✅";
+      const warnText =
+        r.warnings.length > 0 ? `\n   ملاحظات: ${r.warnings.join(" | ")}` : "";
+      const errText = r.error ? `\n   الخطأ: ${r.error}` : "";
+      return [
+        `${icon} ${r.site.name}`,
+        `   الحالة: HTTP ${r.status} | السرعة: ${r.latencyMs}ms (${r.speedGrade})`,
+        `   الكاش: ${r.vercelCache} | الحجم: ${r.sizeKb} KB`,
+        `   العنوان: ${r.title}${warnText}${errText}`,
+      ].join("\n");
     });
 
-    await sendTelegramMessage(chatId, `🔎 نتيجة الفحص الحي الآن:\n\n${lines.join("\n\n")}`);
+    await sendTelegramMessage(chatId, `🔎 تقرير الفحص العميق الآن:\n\n${cards.join("\n\n")}`);
 
-    const broken = results.filter((r) => !r.ok || r.slow);
-    if (broken.length > 0) {
+    const needAttention = results.filter((r) => !r.ok || r.warnings.length > 0);
+    if (needAttention.length > 0) {
       const diag = await routeAI(
-        "tier3",
-        "أنت مهندس SRE. شخّص سبب المشكلة في المواقع التالية بالعربي باختصار بدون رموز ماركداون.",
-        JSON.stringify(broken, null, 2)
+        "tier2",
+        "أنت مهندس أداء واستقرار مواقع (SRE). اكتب تحليل مختصر جداً (3 نقاط بالكتير) بالعربي عن سبب البطء أو التحذيرات في المواقع التالية وأسرع طريقة لتحسينها بدون رموز ماركداون.",
+        JSON.stringify(needAttention, null, 2)
       );
       await sendTelegramMessage(
         chatId,
-        `🛠️ تشخيص العطل (${diag.provider}):\n\n${diag.text}`,
-        approvalKeyboard(`fix_${Date.now()}`)
+        `🛠️ تحليل مهندس الأداء (${diag.provider}):\n\n${diag.text}`
       );
     }
     return NextResponse.json({ ok: true });
   }
 
   if (userText === "/test_gemini") {
-    const key = process.env.GEMINI_API_KEY || "";
-    const endpoints = key.startsWith("AQ.")
-      ? [
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${key}`,
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`,
-        ]
-      : [
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`,
-        ];
-
+    const candidates = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-pro"];
     const report: string[] = [];
-    for (const url of endpoints) {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "رد بكلمة: شغال" }] }] }),
-      });
-      const host = new URL(url).hostname;
-      if (res.ok) {
-        const d = await res.json();
-        const txt = d.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "OK";
-        report.push(`✅ ${host}: ${txt}`);
-      } else {
-        const errTxt = (await res.text()).slice(0, 300);
-        report.push(`❌ ${host} (HTTP ${res.status}): ${errTxt}`);
+
+    for (const model of candidates) {
+      try {
+        const reply = await callGemini(model, "رد باختصار شديد.", "اكتب كلمة: شغال");
+        report.push(`✅ ${model}: ${reply}`);
+      } catch (err) {
+        report.push(`❌ ${model}: ${err instanceof Error ? err.message.slice(0, 140) : String(err)}`);
       }
     }
-    await sendTelegramMessage(chatId, `🔬 فحص مفتاح Gemini:\n\n${report.join("\n\n")}`);
+
+    const available = await listGeminiModels();
+    const modelsList =
+      available.length > 0
+        ? `\n\n📋 الموديلات المفعّلة على مفتاحك (أول 10):\n• ${available.slice(0, 10).join("\n• ")}`
+        : "";
+
+    await sendTelegramMessage(chatId, `🔬 فحص موديلات Gemini:\n\n${report.join("\n\n")}${modelsList}`);
     return NextResponse.json({ ok: true });
   }
 
@@ -163,7 +156,7 @@ export async function POST(req: NextRequest) {
       "Site: ace-gear-store-3vk1.vercel.app | Status: 500 Internal Server Error | Route: /api/checkout | Error: Postgres connection pool exhausted after recent deploy.";
     const diag = await routeAI(
       "tier3",
-      "أنت مهندس SRE. شخّص هذا العطل باختصار شديد بالعربي واذكر السبب وأول خطوة إصلاح. بدون رموز ماركداون.",
+      "أنت مهندس SRE. شخّص هذا العطل باختصار شديد بالعربي واذكر السبب وأول خطوة إصلاح بدون رموز ماركداون.",
       fakeError
     );
     await sendTelegramMessage(
