@@ -1,0 +1,19 @@
+# Dependencies & Build
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+
+# Secrets (ممنوع رفع المفاتيح أبداً على GitHub)
+.env
+.env.*
+!.env.example
+
+# Media & Temp
+*.mp4
+*.mov
+*.wav
+*.log
+.DS_Store

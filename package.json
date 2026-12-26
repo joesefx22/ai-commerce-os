@@ -1,0 +1,10 @@
+{
+  "name": "ai-commerce-os",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:api": "pnpm --filter core-api dev",
+    "build:api": "pnpm --filter core-api build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}
