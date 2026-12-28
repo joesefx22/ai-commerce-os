@@ -80,7 +80,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install --quiet edge-tts
+          .venv/bin/pip install --quiet edge-tts gTTS
           npm install --no-audit --no-fund
           node scripts/prepare-reel.mjs
           npx remotion render src/index.ts AceProductReel out/reel.mp4 --props=out/props.json

@@ -76,37 +76,42 @@ async function generateAiScript() {
 - السعر الحالي: ${PRICE} ج.م
 - السعر قبل الخصم: ${OLD_PRICE || "لا يوجد"}
 
-ارجع JSON Array فقط (بدون أي كلام قبله أو بعده وبدون markdown) فيها 4 عناصر بالترتيب ده:
-[
-  {"type":"hook","headline":"عنوان قصير 4-6 كلمات","caption":"سطر قصير يظهر تحت","voiceText":"جملة منطوقة بالمصري 10-14 كلمة","bullets":["ميزة 1","ميزة 2"]},
-  {"type":"specs","headline":"اسم المنتج","caption":"ملخص المواصفات","voiceText":"جملة تشرح أهم 3 مواصفات بالمصري 14-18 كلمة","bullets":["مواصفة 1","مواصفة 2","مواصفة 3"]},
-  {"type":"trust","headline":"أصلي ومفحوص 100%","caption":"شحن لكل مصر • InstaPay أو COD","voiceText":"جملة طمأنة عن الأصلي والفحص والشحن بالمصري 12-16 كلمة","bullets":["أصلي ومفحوص","شحن سريع","InstaPay أو عند الاستلام"]},
-  {"type":"cta","headline":"${PRICE} ج.م","caption":"عرض لفترة محدودة","voiceText":"جملة إعلان السعر ودعوة للطلب من إيس جير ستور 10-14 كلمة","bullets":["اطلب الآن من Ace Gear Store"]}
-]`;
+ارجع JSON Object فقط بهذا الشكل الدقيق (ممنوع استخدام علامات تنصيص مزدوجة داخل النصوص):
+{
+  "scenes": [
+    {"type":"hook","headline":"عنوان قصير 4-6 كلمات","caption":"سطر قصير يظهر تحت","voiceText":"جملة منطوقة بالمصري 10-14 كلمة","bullets":["ميزة 1","ميزة 2"]},
+    {"type":"specs","headline":"اسم المنتج","caption":"ملخص المواصفات","voiceText":"جملة تشرح أهم 3 مواصفات بالمصري 14-18 كلمة","bullets":["مواصفة 1","مواصفة 2","مواصفة 3"]},
+    {"type":"trust","headline":"أصلي ومفحوص 100%","caption":"شحن لكل مصر • InstaPay أو COD","voiceText":"جملة طمأنة عن الأصلي والفحص والشحن بالمصري 12-16 كلمة","bullets":["أصلي ومفحوص","شحن سريع","InstaPay أو عند الاستلام"]},
+    {"type":"cta","headline":"${PRICE} ج.م","caption":"عرض لفترة محدودة","voiceText":"جملة إعلان السعر ودعوة للطلب من إيس جير ستور 10-14 كلمة","bullets":["اطلب الآن من Ace Gear Store"]}
+  ]
+}`;
 
   const endpoints = [];
   if (GROQ_KEY) {
-    endpoints.push({ url: "https://api.groq.com/openai/v1/chat/completions", key: GROQ_KEY, model: "openai/gpt-oss-120b" });
-    endpoints.push({ url: "https://api.groq.com/openai/v1/chat/completions", key: GROQ_KEY, model: "qwen/qwen3.8-27b" });
+    endpoints.push({ url: "https://api.groq.com/openai/v1/chat/completions", key: GROQ_KEY, model: "qwen/qwen3.8-27b", jsonMode: true });
+    endpoints.push({ url: "https://api.groq.com/openai/v1/chat/completions", key: GROQ_KEY, model: "openai/gpt-oss-120b", jsonMode: true });
   }
   if (NVIDIA_KEY) {
-    endpoints.push({ url: "https://integrate.api.nvidia.com/v1/chat/completions", key: NVIDIA_KEY, model: "nvidia/nemotron-3.5-super-vl-120b-a12b" });
+    endpoints.push({ url: "https://integrate.api.nvidia.com/v1/chat/completions", key: NVIDIA_KEY, model: "nvidia/nemotron-3.5-super-vl-120b-a12b", jsonMode: false });
   }
 
   for (const ep of endpoints) {
     try {
+      const body = {
+        model: ep.model,
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.4,
+        max_tokens: 1500,
+      };
+      if (ep.jsonMode) body.response_format = { type: "json_object" };
+
       const res = await fetch(ep.url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${ep.key}`,
         },
-        body: JSON.stringify({
-          model: ep.model,
-          messages: [{ role: "user", content: prompt }],
-          temperature: 0.45,
-          max_tokens: 1400,
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(22000),
       });
       if (!res.ok) continue;
@@ -115,13 +120,16 @@ async function generateAiScript() {
         .replace(/<think>[\s\S]*?<\/think>/gi, "")
         .replace(/```json|```/gi, "")
         .trim();
-      const start = raw.indexOf("[");
-      const end = raw.lastIndexOf("]");
+
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
       if (start === -1 || end === -1) continue;
       const parsed = JSON.parse(raw.slice(start, end + 1));
-      if (Array.isArray(parsed) && parsed.length === 4 && parsed.every((s) => s.voiceText && s.headline)) {
+      const scenes = Array.isArray(parsed.scenes) ? parsed.scenes : Array.isArray(parsed) ? parsed : null;
+
+      if (scenes && scenes.length === 4 && scenes.every((s) => s.voiceText && s.headline)) {
         console.log(`AI Script generated via ${ep.model}`);
-        return parsed;
+        return scenes;
       }
     } catch (err) {
       console.warn(`Script gen fallback (${ep.model}):`, err instanceof Error ? err.message : String(err));
@@ -151,7 +159,92 @@ function formatSrtTime(sec) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
 }
 
-// توليد نبضة موسيقية رياضية هادية + مؤثرات Whoosh عند انتقالات المشاهد بصيغة WAV بدون حقوق ملكية
+async function synthesizeSceneVoice(sceneIdx, text, preferredVoice, edgeTtsBin, pythonBin) {
+  const cleanText = String(text).replace(/["'`\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  const rawMp3 = path.join(workDir, `scene_${sceneIdx}.mp3`);
+  const rawWav = path.join(workDir, `scene_${sceneIdx}_groq.wav`);
+
+  // الطبقة 1: Edge TTS (صوت مصري عصبي — مع محاولة بديلة لو الصوت الأول رفض)
+  const edgeVoices = [
+    preferredVoice,
+    preferredVoice === "ar-EG-ShakirNeural" ? "ar-EG-SalmaNeural" : "ar-EG-ShakirNeural",
+  ];
+  for (const v of edgeVoices) {
+    try {
+      execFileSync(
+        edgeTtsBin,
+        ["--voice", v, "--rate=+6%", "--text", cleanText, "--write-media", rawMp3],
+        { stdio: "pipe", timeout: 15000 }
+      );
+      if (fs.existsSync(rawMp3) && fs.statSync(rawMp3).size > 1500) {
+        return { filePath: rawMp3, engine: `edge-tts (${v})`, speedUp: false };
+      }
+    } catch {
+      // المتابعة للطبقة التالية بدون إيقاف الرندر
+    }
+  }
+
+  // الطبقة 2: Groq Orpheus Arabic (صوت عصبي عالي الجودة عبر GROQ_API_KEY)
+  if (GROQ_KEY) {
+    try {
+      const orpheusVoice = preferredVoice.toLowerCase().includes("salma") ? "noura" : "fahad";
+      const res = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${GROQ_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "canopylabs/orpheus-arabic-saudi",
+          input: cleanText,
+          voice: orpheusVoice,
+          response_format: "wav",
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 2000) {
+          fs.writeFileSync(rawWav, buf);
+          return { filePath: rawWav, engine: `groq-orpheus (${orpheusVoice})`, speedUp: false };
+        }
+      }
+    } catch {
+      // المتابعة للطبقة التالية
+    }
+  }
+
+  // الطبقة 3: Google gTTS (مستقر 100% على سيرفرات GitHub Actions بدون حظر WebSocket)
+  try {
+    execFileSync(
+      pythonBin,
+      [
+        "-c",
+        "import os; from gtts import gTTS; gTTS(text=os.environ['TTS_TEXT'], lang='ar', tld='com').save(os.environ['TTS_OUT'])",
+      ],
+      {
+        env: { ...process.env, TTS_TEXT: cleanText, TTS_OUT: rawMp3 },
+        stdio: "pipe",
+        timeout: 20000,
+      }
+    );
+    if (fs.existsSync(rawMp3) && fs.statSync(rawMp3).size > 1500) {
+      return { filePath: rawMp3, engine: "gTTS (ar)", speedUp: true };
+    }
+  } catch (err) {
+    console.warn(`gTTS failed for scene ${sceneIdx}:`, err instanceof Error ? err.message : String(err));
+  }
+
+  // الطبقة 4 (طوارئ أخيرة): مسار صامت محسوب بطول النص عشان الفيديو يطلع وميقعش أبداً
+  const estSec = Math.max(3.2, Math.min(6.5, cleanText.split(/\s+/).length * 0.38));
+  execFileSync(
+    "ffmpeg",
+    ["-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", estSec.toFixed(2), "-q:a", "9", rawMp3],
+    { stdio: "ignore" }
+  );
+  return { filePath: rawMp3, engine: "silence-fallback", speedUp: false };
+}
+
 function generateSportyBeatWav(outPath, totalSec, transitionTimesSec) {
   const sampleRate = 44100;
   const totalSamples = Math.ceil(totalSec * sampleRate);
@@ -164,26 +257,22 @@ function generateSportyBeatWav(outPath, totalSec, transitionTimesSec) {
     const beatPos = t % beatDur;
     const barPos = t % (beatDur * 4);
 
-    // Sub-kick ناعم على كل نبضة
     const kickEnv = Math.exp(-beatPos * 18);
     const kickFreq = 52 + 78 * Math.exp(-beatPos * 28);
     const kick = Math.sin(2 * Math.PI * kickFreq * beatPos) * kickEnv * 0.42;
 
-    // Warm synth pad بتناغم رياضي عصري
-    const chordRoot = barPos < beatDur * 2 ? 110 : 130.81; // A2 -> C3
+    const chordRoot = barPos < beatDur * 2 ? 110 : 130.81;
     const pad =
       (Math.sin(2 * Math.PI * chordRoot * t) * 0.14 +
         Math.sin(2 * Math.PI * chordRoot * 1.5 * t) * 0.08 +
         Math.sin(2 * Math.PI * chordRoot * 2 * t) * 0.05) *
       (0.75 + 0.25 * Math.sin(2 * Math.PI * (t / (beatDur * 2))));
 
-    // Soft hi-hat pulse على أنصاف النبضات
     const halfPos = (t + beatDur / 2) % beatDur;
     const hatEnv = Math.exp(-halfPos * 55);
     const noise = ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 2 - 1;
     const hat = noise * hatEnv * 0.06;
 
-    // Whoosh ناعم عند كل انتقال مشهد
     let whoosh = 0;
     for (const tr of transitionTimesSec) {
       const dt = t - tr;
@@ -193,14 +282,12 @@ function generateSportyBeatWav(outPath, totalSec, transitionTimesSec) {
       }
     }
 
-    // Fade in/out سلس
     const fadeIn = Math.min(1, t / 0.5);
     const fadeOut = Math.min(1, Math.max(0, (totalSec - t) / 1.1));
     const sample = Math.max(-0.95, Math.min(0.95, (kick + pad + hat + whoosh) * fadeIn * fadeOut));
     pcm.writeInt16LE(Math.round(sample * 32767), i * 2);
   }
 
-  // WAV Header (44 bytes, Mono 16-bit PCM)
   const header = Buffer.alloc(44);
   header.write("RIFF", 0);
   header.writeUInt32LE(36 + pcm.length, 4);
@@ -238,7 +325,7 @@ async function downloadImagesLocally(rawList) {
       fs.writeFileSync(path.join(publicDir, fileName), buf);
       localFiles.push(fileName);
     } catch {
-      // skip broken URL gracefully
+      // skip broken URL
     }
   }
   return localFiles;
@@ -255,8 +342,11 @@ async function main() {
   const edgeTtsBin = fs.existsSync(path.resolve(".venv/bin/edge-tts"))
     ? path.resolve(".venv/bin/edge-tts")
     : "edge-tts";
+  const pythonBin = fs.existsSync(path.resolve(".venv/bin/python"))
+    ? path.resolve(".venv/bin/python")
+    : "python3";
 
-  console.log(`3) Synthesizing Egyptian Arabic voiceover (${VOICE}) per scene...`);
+  console.log(`3) Synthesizing Arabic voiceover (Edge TTS -> Groq Orpheus -> gTTS)...`);
   const paddedWavPaths = [];
   const scenePlan = [];
   const srtLines = [];
@@ -265,34 +355,22 @@ async function main() {
 
   for (let i = 0; i < scenes.length; i++) {
     const sc = scenes[i];
-    const rawMp3 = path.join(workDir, `scene_${i}.mp3`);
     const paddedWav = path.join(workDir, `scene_${i}.wav`);
 
-    execFileSync(
-      edgeTtsBin,
-      [
-        "--voice",
-        VOICE,
-        "--rate=+6%",
-        "--text",
-        String(sc.voiceText),
-        "--write-media",
-        rawMp3,
-      ],
-      { stdio: "inherit" }
-    );
+    const synth = await synthesizeSceneVoice(i, sc.voiceText, VOICE, edgeTtsBin, pythonBin);
+    console.log(`   Scene ${i + 1} voice OK via: ${synth.engine}`);
 
-    const speechDur = getDurationSec(rawMp3);
     const padSec = i === scenes.length - 1 ? 0.85 : 0.35;
+    const speedFilter = synth.speedUp ? "atempo=1.12," : "";
 
     execFileSync(
       "ffmpeg",
       [
         "-y",
         "-i",
-        rawMp3,
+        synth.filePath,
         "-af",
-        `apad=pad_dur=${padSec},loudnorm=I=-16:TP=-1.5:LRA=11`,
+        `${speedFilter}apad=pad_dur=${padSec},loudnorm=I=-16:TP=-1.5:LRA=11`,
         "-ar",
         "44100",
         "-ac",
@@ -303,6 +381,7 @@ async function main() {
     );
 
     const exactDur = getDurationSec(paddedWav);
+    const speechDur = Math.max(1.5, exactDur - padSec);
     const durationInFrames = Math.max(45, Math.round(exactDur * FPS));
     const startSec = cursorSec;
     if (i > 0) transitionTimes.push(startSec);
