@@ -6,6 +6,7 @@ export interface ToolContext {
   channel: ChannelType;
   senderId: string;
   customerName?: string;
+  customerMessage?: string;
   evalMode?: boolean;
 }
 
@@ -15,7 +16,7 @@ export const CS_GEMINI_TOOLS = [
       {
         name: "search_products",
         description:
-          "البحث في منتجات Ace Gear Store الحقيقية (مضارب بادل، مضارب تنس، أحذية ملاعب) لمعرفة الأسعار والمقاسات والمخزون المتاح. استخدمها دائماً قبل ذكر أي سعر أو توفر.",
+          "البحث في منتجات Ace Gear Store الحقيقية (بادل، تنس، أحذية) مع كامل المواصفات الفنية (الوزن، الشكل، الكربون، حالة المستعمل، السعر قبل وبعد الخصم، والمقاسات المتاحة). استخدمها دائماً قبل ذكر أي سعر أو مواصفة.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -29,7 +30,7 @@ export const CS_GEMINI_TOOLS = [
       {
         name: "create_order",
         description:
-          "إنشاء طلب شراء حقيقي وحجز القطعة من المخزون. لا تستدعِ هذه الأداة إلا بعد أخذ موافقة العميل وجمع الاسم ورقم الموبايل والمحافظة والعنوان وطريقة الدفع (instapay أو cod).",
+          "إنشاء طلب شراء حقيقي وحجز القطعة من المخزون. لا تستدعِ هذه الأداة إلا بعد موافقة العميل وجمع الاسم ورقم الموبايل والمحافظة والعنوان وطريقة الدفع (instapay أو cod).",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -70,7 +71,7 @@ export const CS_GEMINI_TOOLS = [
       {
         name: "escalate_to_human",
         description:
-          "تحويل المحادثة فوراً لإنسان وإيقاف الرد التلقائي عند وجود شكوى، طلب استرجاع، طلب شراء جملة، مشكلة دفع، أو سؤال غير متوفر في بيانات المتجر.",
+          "تحويل المحادثة فوراً لإنسان وإيقاف الرد التلقائي عند وجود شكوى، خدش أو عيب، طلب استرجاع، طلب شراء جملة، مشكلة دفع، أو سؤال غير متوفر في بيانات المتجر.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -101,6 +102,33 @@ export const CS_OPENAI_TOOLS = CS_GEMINI_TOOLS[0].functionDeclarations.map((fn) 
   },
 }));
 
+interface RichCatalogRow {
+  product_id: number;
+  variant_id: number | null;
+  title_ar: string;
+  brand_name?: string;
+  sku: string;
+  label: string;
+  sport_type?: string;
+  product_type?: string;
+  condition?: string;
+  condition_grade?: string | null;
+  condition_notes?: string;
+  price_minor: number;
+  original_price_minor?: number | null;
+  available: number;
+  weight_grams?: number | null;
+  balance?: string | null;
+  shape?: string | null;
+  surface?: string | null;
+  core?: string | null;
+  thickness_mm?: number | null;
+  head_size_cm2?: number | null;
+  string_pattern?: string | null;
+  court_type?: string | null;
+  specs_notes?: string;
+}
+
 export async function executeCsTool(
   name: string,
   args: Record<string, unknown>,
@@ -111,24 +139,35 @@ export async function executeCsTool(
 
   if (name === "search_products") {
     const q = String(args.query || "").trim();
-    const { data, error } = await db.from("v_ops_inventory").select("*").limit(40);
-    if (error) return { ok: false, error: error.message };
 
-    const all = (data || []) as Array<{
-      product_id: number;
-      variant_id: number | null;
-      title_ar: string;
-      sku: string;
-      label: string;
-      price_minor: number;
-      available: number;
-    }>;
+    // قراءة الـ View الغني بالمواصفات، مع Fallback آمن لـ v_ops_inventory لو لسه الـ SQL ماتنفّذش
+    let rows: RichCatalogRow[] = [];
+    const richRes = await db.from("v_ops_catalog_rich").select("*").limit(40);
+    if (!richRes.error && richRes.data) {
+      rows = richRes.data as RichCatalogRow[];
+    } else {
+      const basicRes = await db.from("v_ops_inventory").select("*").limit(40);
+      if (basicRes.error) return { ok: false, error: basicRes.error.message };
+      rows = (basicRes.data || []) as RichCatalogRow[];
+    }
 
     const terms = q.toLowerCase().split(/\s+/).filter((t) => t.length >= 2);
-    let filtered = all;
+    let filtered = rows;
     if (terms.length > 0) {
-      const hits = all.filter((item) => {
-        const hay = `${item.title_ar} ${item.sku} ${item.label}`.toLowerCase();
+      const hits = rows.filter((item) => {
+        const hay = [
+          item.title_ar,
+          item.brand_name,
+          item.sku,
+          item.label,
+          item.sport_type,
+          item.product_type,
+          item.condition,
+          item.condition_notes,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
         return terms.some((t) => hay.includes(t));
       });
       if (hits.length > 0) filtered = hits;
@@ -141,11 +180,27 @@ export async function executeCsTool(
         product_id: i.product_id,
         variant_id: i.variant_id,
         title: i.title_ar,
+        brand: i.brand_name || null,
         variant_label: i.label,
         sku: i.sku,
+        condition: i.condition === "used" ? `مستعمل (${i.condition_grade || "مفحوص"})` : "جديد",
+        condition_notes: i.condition_notes || null,
         price_egp: formatEgpFromMinor(i.price_minor),
+        original_price_egp: i.original_price_minor ? formatEgpFromMinor(i.original_price_minor) : null,
         available_qty: i.available,
         in_stock: i.available > 0,
+        specs: {
+          weight_grams: i.weight_grams ?? null,
+          balance: i.balance ?? null,
+          shape: i.shape ?? null,
+          surface: i.surface ?? null,
+          core: i.core ?? null,
+          thickness_mm: i.thickness_mm ?? null,
+          head_size_cm2: i.head_size_cm2 ?? null,
+          string_pattern: i.string_pattern ?? null,
+          court_type: i.court_type ?? null,
+          notes: i.specs_notes || null,
+        },
       })),
     };
   }
@@ -252,6 +307,14 @@ export async function executeCsTool(
       human_takeover: true,
       escalation_reason: reason,
       updated_at: new Date().toISOString(),
+    });
+
+    await db.from("ops_eval_feedback").insert({
+      channel: ctx.channel,
+      sender_id: ctx.senderId,
+      feedback_type: "escalation",
+      customer_message: (ctx.customerMessage || "").slice(0, 1000),
+      notes: reason,
     });
 
     const adminChatId = process.env.ADMIN_CHAT_ID;
