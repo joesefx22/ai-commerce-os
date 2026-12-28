@@ -1,0 +1,34 @@
+name: Social Scheduler & Ops Radar Cron
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_ops_report:
+        description: "إرسال تقرير السيرفرات والموديلات لتليجرام الآن حتى لو مفيش تنبيهات"
+        type: boolean
+        default: true
+
+jobs:
+  run-cron:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish Due Scheduled Social Posts
+        env:
+          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
+        run: |
+          curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/cron/publish-social" \
+            -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
+
+      - name: Check Servers, DB, Cloudinary & AI Models Radar
+        env:
+          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
+          FORCE_REPORT: ${{ github.event.inputs.force_ops_report }}
+        run: |
+          MODE="alerts"
+          if [ "$FORCE_REPORT" = "true" ]; then
+            MODE="always"
+          fi
+          curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/ops/status?notify=${MODE}" \
+            -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"

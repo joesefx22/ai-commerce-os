@@ -1,0 +1,478 @@
+import { uploadToCloudinary } from "../media/cloudinary";
+import {
+  formatModelsRadarTelegram,
+  formatSystemStatusTelegram,
+  runFullSystemStatus,
+  runModelsRadar,
+} from "../ops/system-monitor";
+import { buildBrandedSocialCardUrl } from "./card-generator";
+import {
+  cleanupPostCloudinaryMedia,
+  publishSocialPost,
+  type SocialMediaItem,
+  type SocialPostRecord,
+} from "./meta-publisher";
+
+export interface TelegramUpdateLike {
+  message?: {
+    message_id?: number;
+    chat?: { id?: number | string };
+    text?: string;
+    caption?: string;
+    photo?: Array<{ file_id: string; width?: number; height?: number }>;
+    video?: { file_id: string; mime_type?: string; file_name?: string };
+    document?: { file_id: string; mime_type?: string; file_name?: string };
+  };
+  callback_query?: {
+    id: string;
+    data?: string;
+    message?: { message_id?: number; chat?: { id?: number | string } };
+  };
+}
+
+function getTgEnv() {
+  return {
+    token: (process.env.TELEGRAM_BOT_TOKEN || "").trim(),
+    adminChatId: (
+      process.env.ADMIN_CHAT_ID ||
+      process.env.TELEGRAM_ADMIN_CHAT_ID ||
+      process.env.TELEGRAM_CHAT_ID ||
+      ""
+    ).trim(),
+  };
+}
+
+function getSupabaseEnv() {
+  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim().replace(/\/$/, "");
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  return { url, key };
+}
+
+export function shouldHandleOpsOrSocialUpdate(update: TelegramUpdateLike, explicitAdminId?: string): boolean {
+  const adminId = (explicitAdminId || getTgEnv().adminChatId).trim();
+
+  if (update.callback_query) {
+    const chatId = String(update.callback_query.message?.chat?.id || "");
+    if (adminId && chatId !== adminId) return false;
+    return String(update.callback_query.data || "").startsWith("social:");
+  }
+
+  const msg = update.message;
+  const chatId = String(msg?.chat?.id || "");
+  if (!msg || !chatId) return false;
+  if (adminId && chatId !== adminId) return false;
+
+  const text = (msg.text || msg.caption || "").trim().replace(/^(\/[a-z_]+)@\w+/i, "$1");
+  if (/^\/(status|models|post|card|make_reel|social_queue)(\s|$)/i.test(text)) return true;
+  if (Boolean(msg.photo?.length || msg.video)) return true;
+
+  return false;
+}
+
+async function tgCall(method: string, payload: Record<string, unknown>) {
+  const { token } = getTgEnv();
+  if (!token) return null;
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
+  });
+  return res.ok ? res.json() : null;
+}
+
+async function sendText(chatId: string | number, text: string, replyMarkup?: Record<string, unknown>) {
+  return tgCall("sendMessage", {
+    chat_id: chatId,
+    text,
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+  });
+}
+
+async function downloadTgMedia(fileId: string): Promise<{ buffer: Buffer; filename: string }> {
+  const { token } = getTgEnv();
+  const infoRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`);
+  const info = (await infoRes.json()) as { ok?: boolean; result?: { file_path?: string } };
+  const filePath = info.result?.file_path;
+  if (!filePath) throw new Error("Could not resolve Telegram file_path");
+
+  const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!fileRes.ok) throw new Error(`Failed downloading Telegram file (${fileRes.status})`);
+  const arr = await fileRes.arrayBuffer();
+  const filename = filePath.split("/").pop() || "telegram-media.bin";
+  return { buffer: Buffer.from(arr), filename };
+}
+
+function buildEgyptianSocialCaption(rawInput: string, brandName = "Ace Gear Store"): {
+  caption: string;
+  hashtags: string[];
+  utmUrl: string;
+} {
+  const clean = rawInput.trim();
+  const baseStore = (process.env.ACE_GEAR_STORE_URL || "").trim();
+  const utmUrl = baseStore ? `${baseStore}?utm_source=social&utm_medium=organic&utm_campaign=7oksha` : "";
+  const caption =
+    clean.length >= 25
+      ? `${clean}\n\n✅ أصلي 100% ومفحوص قبل الشحن\n🚚 شحن مجاني فوق 6,000 ج.م | InstaPay أو عند الاستلام\n📩 ابعتلنا "تفاصيل" ونرشّحلك الأنسب لمستواك.`
+      : `${clean || `جديد ${brandName}`}\n\nمعدات بادل وتنس أصلية 100% ومفحوصة فنياً قبل ما توصلك في أي مكان في مصر.\n📩 اكتب "السعر" في كومنت وهنبعتلك التفاصيل فوراً.`;
+
+  const hashtags = ["#بادل_مصر", "#تنس_مصر", "#AceGearStore", "#PadelEgypt", "#بادل"];
+  return { caption, hashtags, utmUrl };
+}
+
+async function saveSocialDraft(draft: {
+  clientId?: string;
+  postType: "reel" | "image" | "carousel" | "story";
+  title: string;
+  caption: string;
+  hashtags: string[];
+  mediaItems: SocialMediaItem[];
+  utmUrl?: string;
+  chatId: string | number;
+}): Promise<SocialPostRecord> {
+  const { url, key } = getSupabaseEnv();
+  const res = await fetch(`${url}/rest/v1/social_posts`, {
+    method: "POST",
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    },
+    body: JSON.stringify({
+      client_id: draft.clientId || "ace-gear",
+      post_type: draft.postType,
+      platforms: ["facebook", "instagram"],
+      title: draft.title,
+      caption: draft.caption,
+      hashtags: draft.hashtags,
+      media_items: draft.mediaItems,
+      utm_url: draft.utmUrl || null,
+      status: "pending_approval",
+      telegram_chat_id: String(draft.chatId),
+    }),
+  });
+  const rows = (await res.json()) as SocialPostRecord[];
+  if (!res.ok || !Array.isArray(rows) || rows.length === 0) {
+    throw new Error(`Supabase social_posts insert failed (${res.status}) — تأكد من تنفيذ 001_social_automation.sql`);
+  }
+  return rows[0];
+}
+
+function socialApprovalKeyboard(postId: string) {
+  return {
+    inline_keyboard: [
+      [
+        { text: "🚀 نشر الآن (FB + IG)", callback_data: `social:pub:${postId}` },
+        { text: "⏰ جدولة النهارده 8م", callback_data: `social:sched:${postId}` },
+      ],
+      [{ text: "🗑️ إلغاء ومسح الميديا", callback_data: `social:cancel:${postId}` }],
+    ],
+  };
+}
+
+async function triggerGithubStudioRender(archetype = "auto"): Promise<string> {
+  const token = (process.env.GITHUB_TOKEN || "").trim();
+  const repo = (process.env.GITHUB_REPO || "joesefx22/ai-commerce-os").trim();
+  if (!token) {
+    return "⚠️ أضف GITHUB_TOKEN في Vercel Environment Variables عشان /make_reel يشغّل GitHub Actions أوتوماتيك.";
+  }
+
+  const res = await fetch(
+    `https://api.github.com/repos/${repo}/actions/workflows/studio-v3-render.yml/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ref: "main",
+        inputs: {
+          project_dir: "studio/benchmarks/golden-01-cinematic",
+          voice: "Orus",
+          archetype,
+          quality: "preview-540p",
+        },
+      }),
+    }
+  );
+
+  if (res.status === 204 || res.ok) {
+    return `🎬 تم تشغيل استوديو الفيديو V3.5 على GitHub Actions (ستايل: ${archetype} | Preview 540p)!\nأول ما يخلص هيبعتلك إشعار هنا فوراً.`;
+  }
+  return `❌ تعذّر تشغيل Workflow (${res.status}) — راجع صلاحية Actions:Write في GITHUB_TOKEN.`;
+}
+
+async function handleSocialCallback(cb: NonNullable<TelegramUpdateLike["callback_query"]>): Promise<boolean> {
+  const data = cb.data || "";
+  if (!data.startsWith("social:")) return false;
+
+  const [, action, postId] = data.split(":");
+  const chatId = cb.message?.chat?.id;
+  const { url, key } = getSupabaseEnv();
+
+  await tgCall("answerCallbackQuery", { callback_query_id: cb.id, text: "جاري التنفيذ..." });
+
+  const fetchRes = await fetch(`${url}/rest/v1/social_posts?id=eq.${encodeURIComponent(postId)}&limit=1`, {
+    headers: { apikey: key, Authorization: `Bearer ${key}` },
+  });
+  const rows = (await fetchRes.json()) as SocialPostRecord[];
+  const post = rows[0];
+  if (!post || !chatId) {
+    if (chatId) await sendText(chatId, "⚠️ البوست ده غير موجود أو اتحذف بالفعل.");
+    return true;
+  }
+
+  if (action === "cancel") {
+    await cleanupPostCloudinaryMedia(post.media_items || []);
+    await fetch(`${url}/rest/v1/social_posts?id=eq.${encodeURIComponent(postId)}`, {
+      method: "PATCH",
+      headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "cancelled", cloudinary_cleaned: true, updated_at: new Date().toISOString() }),
+    });
+    await sendText(chatId, "🗑️ تم إلغاء البوست ومسح ملفاته من Cloudinary للحفاظ على المساحة.");
+    return true;
+  }
+
+  if (action === "sched") {
+    const now = new Date();
+    const target = new Date(now);
+    target.setUTCHours(18, 0, 0, 0);
+    if (target.getTime() <= now.getTime() + 10 * 60 * 1000) {
+      target.setUTCDate(target.getUTCDate() + 1);
+    }
+    await fetch(`${url}/rest/v1/social_posts?id=eq.${encodeURIComponent(postId)}`, {
+      method: "PATCH",
+      headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "scheduled",
+        scheduled_at: target.toISOString(),
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    await sendText(
+      chatId,
+      `⏰ تمام! البوست اتجدول للنشر التلقائي الساعة 8:00 مساءً بتوقيت القاهرة (${target.toISOString().slice(0, 10)}).\nأول ما ينزل هبعتلك تأكيد وأمسح الملف من Cloudinary.`
+    );
+    return true;
+  }
+
+  if (action === "pub") {
+    try {
+      const result = await publishSocialPost(post);
+      if (result.mode === "dry_run") {
+        await sendText(
+          chatId,
+          `📦 البوست جاهز ومرفوع بنجاح على Cloudinary!\n${result.warnings.join("\n")}\n\n🔗 رابط المعاينة:\n${post.media_items[0]?.url || "نص فقط"}`
+        );
+      } else {
+        await fetch(`${url}/rest/v1/social_posts?id=eq.${encodeURIComponent(postId)}`, {
+          method: "PATCH",
+          headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: "published",
+            published_at: new Date().toISOString(),
+            meta_fb_post_id: result.fbPostId || null,
+            meta_ig_media_id: result.igMediaId || null,
+            cloudinary_cleaned: result.cleanedCloudinary,
+            updated_at: new Date().toISOString(),
+          }),
+        });
+        await sendText(
+          chatId,
+          `✅ تم النشر بنجاح!\n📘 Facebook ID: ${result.fbPostId || "-"}\n📸 Instagram ID: ${result.igMediaId || "-"}\n🧹 تنظيف Cloudinary: ${result.cleanedCloudinary ? "تم تصفير المساحة ✅" : "معلّق"}`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await sendText(chatId, `❌ حصل خطأ وقت النشر:\n${msg}`);
+    }
+    return true;
+  }
+
+  return true;
+}
+
+export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLike): Promise<boolean> {
+  try {
+    if (update.callback_query) {
+      return await handleSocialCallback(update.callback_query);
+    }
+
+    const msg = update.message;
+    const chatId = msg?.chat?.id;
+    if (!msg || !chatId) return false;
+
+    const text = (msg.text || msg.caption || "").trim().replace(/^(\/[a-z_]+)@\w+/i, "$1");
+
+    if (/^\/status(\s|$)/i.test(text)) {
+      const report = await runFullSystemStatus();
+      await sendText(chatId, formatSystemStatusTelegram(report));
+      return true;
+    }
+
+    if (/^\/models(\s|$)/i.test(text)) {
+      const report = await runModelsRadar();
+      await sendText(chatId, formatModelsRadarTelegram(report));
+      return true;
+    }
+
+    if (/^\/social_queue(\s|$)/i.test(text)) {
+      const { url, key } = getSupabaseEnv();
+      const [postsRes, commentsRes] = await Promise.all([
+        fetch(`${url}/rest/v1/social_posts?select=id,post_type,title,status,scheduled_at,created_at&order=created_at.desc&limit=6`, {
+          headers: { apikey: key, Authorization: `Bearer ${key}` },
+        }),
+        fetch(`${url}/rest/v1/social_comments?select=intent&order=created_at.desc&limit=50`, {
+          headers: { apikey: key, Authorization: `Bearer ${key}` },
+        }),
+      ]);
+      const posts = postsRes.ok ? ((await postsRes.json()) as Array<Record<string, string>>) : [];
+      const comments = commentsRes.ok ? ((await commentsRes.json()) as Array<{ intent: string }>) : [];
+      const lines = ["📅 طابور السوشيال ميديا (آخر 6 بوستات):", ""];
+      if (posts.length === 0) {
+        lines.push("لا توجد بوستات بعد. جرّب /card أو ابعت صورة/فيديو هنا.");
+      } else {
+        for (const p of posts) {
+          lines.push(`• [${p.status}] (${p.post_type}) ${p.title || p.id.slice(0, 8)}${p.scheduled_at ? ` ⏰ ${p.scheduled_at.slice(0, 16)}` : ""}`);
+        }
+      }
+      if (comments.length > 0) {
+        const counts: Record<string, number> = {};
+        for (const c of comments) counts[c.intent] = (counts[c.intent] || 0) + 1;
+        lines.push("", `💬 تحليل آخر ${comments.length} كومنت:`, ...Object.entries(counts).map(([k, v]) => `• ${k}: ${v}`));
+      }
+      await sendText(chatId, lines.join("\n"));
+      return true;
+    }
+
+    if (/^\/make_reel(\s|$)/i.test(text)) {
+      const arg = text.replace(/^\/make_reel\s*/i, "").trim().toLowerCase();
+      const archetype = ["cinematic", "dynamic", "luxury"].includes(arg) ? arg : "auto";
+      const out = await triggerGithubStudioRender(archetype);
+      await sendText(chatId, out);
+      return true;
+    }
+
+    if (/^\/card(\s|$)/i.test(text)) {
+      const raw = text.replace(/^\/card\s*/i, "").trim();
+      if (!raw) {
+        await sendText(
+          chatId,
+          "🎨 لإنشاء بوست صورة مصمم بهوية البراند (1080×1350)، ابعته بالشكل ده (تقدر ترفق معاه صورة منتج):\n/card مضرب Babolat Viper 2026 | 11,500 ج.م | أصلي ومفحوص 100%"
+        );
+        return true;
+      }
+
+      const [headline, priceBadge, badgeText] = raw.split("|").map((s) => s.trim());
+      let sourcePublicId: string | undefined;
+      if (msg.photo && msg.photo.length > 0) {
+        const largest = msg.photo[msg.photo.length - 1];
+        const dl = await downloadTgMedia(largest.file_id);
+        const up = await uploadToCloudinary({
+          file: dl.buffer,
+          folder: "ace-gear/social-inbox",
+          resourceType: "image",
+          filename: dl.filename,
+        });
+        sourcePublicId = up.publicId;
+      }
+
+      const card = await buildBrandedSocialCardUrl({
+        clientId: "ace-gear",
+        format: "post_4_5",
+        sourcePublicId,
+        headline: headline || "Ace Gear Store",
+        priceBadge: priceBadge || undefined,
+        badgeText: badgeText || "أصلي ومفحوص 100%",
+      });
+
+      const { caption, hashtags, utmUrl } = buildEgyptianSocialCaption(`${headline} ${priceBadge ? `- ${priceBadge}` : ""}`);
+      const draft = await saveSocialDraft({
+        postType: "image",
+        title: headline || "Branded Card",
+        caption,
+        hashtags,
+        mediaItems: [{ url: card.imageUrl, public_id: card.publicId, resource_type: "image" }],
+        utmUrl,
+        chatId,
+      });
+
+      await tgCall("sendPhoto", {
+        chat_id: chatId,
+        photo: card.imageUrl,
+        caption: `🎨 جاهز للموافقة (1080×1350)\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`,
+        reply_markup: socialApprovalKeyboard(draft.id),
+      });
+      return true;
+    }
+
+    const hasMedia = Boolean(msg.photo?.length || msg.video);
+    const isPostCmd = /^\/post(\s|$)/i.test(text);
+    if (isPostCmd || hasMedia) {
+      const rawNote = text.replace(/^\/post\s*/i, "").trim();
+      if (isPostCmd && !rawNote && !hasMedia) {
+        await sendText(
+          chatId,
+          "📣 ابعت أي صورة أو فيديو مع سطر وصف، أو اكتب:\n/post عرض جديد على مضرب بابولات 2026\nوهرفعه على Cloudinary وأجهزلك الكابشن وأزرار النشر والجدولة فوراً."
+        );
+        return true;
+      }
+
+      const mediaItems: SocialMediaItem[] = [];
+      let postType: "reel" | "image" = "image";
+
+      if (msg.video) {
+        postType = "reel";
+        const dl = await downloadTgMedia(msg.video.file_id);
+        const up = await uploadToCloudinary({
+          file: dl.buffer,
+          folder: "ace-gear/social-inbox",
+          resourceType: "video",
+          filename: msg.video.file_name || dl.filename,
+        });
+        mediaItems.push({ url: up.url, public_id: up.publicId, resource_type: "video" });
+      } else if (msg.photo && msg.photo.length > 0) {
+        const largest = msg.photo[msg.photo.length - 1];
+        const dl = await downloadTgMedia(largest.file_id);
+        const up = await uploadToCloudinary({
+          file: dl.buffer,
+          folder: "ace-gear/social-inbox",
+          resourceType: "image",
+          filename: dl.filename,
+        });
+        mediaItems.push({ url: up.url, public_id: up.publicId, resource_type: "image" });
+      }
+
+      const { caption, hashtags, utmUrl } = buildEgyptianSocialCaption(rawNote);
+      const draft = await saveSocialDraft({
+        postType,
+        title: rawNote.slice(0, 60) || "Telegram Social Post",
+        caption,
+        hashtags,
+        mediaItems,
+        utmUrl,
+        chatId,
+      });
+
+      await sendText(
+        chatId,
+        `✅ مسودة ${postType === "reel" ? "ريل" : "بوست"} جاهزة للموافقة:\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}${mediaItems[0] ? `\n\n☁️ رابط Cloudinary:\n${mediaItems[0].url}` : ""}`,
+        socialApprovalKeyboard(draft.id)
+      );
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    const cid = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+    if (cid) {
+      await sendText(cid, `⚠️ حصل خطأ في أمر الأتمتة/المراقبة:\n${err instanceof Error ? err.message : String(err)}`);
+    }
+    return true;
+  }
+}
