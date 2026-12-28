@@ -8,8 +8,39 @@ const scenariosPath = path.resolve(process.cwd(), "packages/evals/cs-scenarios.j
 const reportPath = path.resolve(process.cwd(), "workspace/eval-report.md");
 
 const scenarios = JSON.parse(fs.readFileSync(scenariosPath, "utf8"));
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function callEvalEndpoint(sc) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(`${APP_URL}/api/evals/cs`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-monitoring-secret": SECRET,
+        },
+        body: JSON.stringify({
+          message: sc.message,
+          history: sc.history || [],
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+
+      const data = await res.json();
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        await sleep(6000);
+        continue;
+      }
+      return { res, data };
+    } catch (err) {
+      if (attempt < 2) {
+        await sleep(5000);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
 
 const results = [];
 let passedCount = 0;
@@ -25,20 +56,7 @@ for (const sc of scenarios) {
   let escalated = false;
 
   try {
-    const res = await fetch(`${APP_URL}/api/evals/cs`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-monitoring-secret": SECRET,
-      },
-      body: JSON.stringify({
-        message: sc.message,
-        history: sc.history || [],
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-
-    const data = await res.json();
+    const { res, data } = await callEvalEndpoint(sc);
     if (!res.ok || !data.ok) {
       failures.push(`HTTP ${res.status}: ${data.error || "API error"}`);
     } else {
@@ -91,7 +109,7 @@ for (const sc of scenarios) {
   if (!passed) console.log(`   -> ${failures.join(" ; ")}`);
 
   results.push({ ...sc, passed, durationMs, provider, toolsUsed, escalated, failures, reply });
-  await sleep(1500); // حماية حدود الباقة المجانية
+  await sleep(4000);
 }
 
 const passRate = Math.round((passedCount / scenarios.length) * 100);
@@ -114,7 +132,6 @@ fs.mkdirSync(path.dirname(reportPath), { recursive: true });
 fs.writeFileSync(reportPath, mdLines.join("\n"), "utf8");
 console.log(`\nSaved detailed report to workspace/eval-report.md (${passedCount}/${scenarios.length} = ${passRate}%)`);
 
-// إرسال ملخص النتيجة مباشرة إلى 7oksha
 if (SECRET) {
   const failedList = results
     .filter((r) => !r.passed)
