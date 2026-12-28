@@ -1,0 +1,25 @@
+{
+  "client_id": "ace-gear",
+  "locale": "ar-EG",
+  "entries": [
+    { "display": "Ace Gear Store", "spoken": "إيس جير ستور" },
+    { "display": "Ace Gear", "spoken": "إيس جير" },
+    { "display": "Babolat", "spoken": "بابولات" },
+    { "display": "Technical Viper 2026", "spoken": "تيكنيكال فايبر ألفين ستة وعشرين" },
+    { "display": "Wilson Blade", "spoken": "ويلسون بليد" },
+    { "display": "12K Carbon", "spoken": "اتناشر كيه كاربون" },
+    { "display": "12K", "spoken": "اتناشر كيه" },
+    { "display": "18K", "spoken": "تمنتاشر كيه" },
+    { "display": "365g", "spoken": "تلتمية خمسة وستين جرام" },
+    { "display": "365 جم", "spoken": "تلتمية خمسة وستين جرام" },
+    { "display": "38mm", "spoken": "تمانية وتلاتين مللي" },
+    { "display": "Diamond", "spoken": "ماسي" },
+    { "display": "Head Heavy", "spoken": "توازن تقيل في الراس" },
+    { "display": "Smash", "spoken": "سماش" },
+    { "display": "InstaPay", "spoken": "إنستا باي" },
+    { "display": "COD", "spoken": "الدفع عند الاستلام" },
+    { "display": "11,500 ج.م", "spoken": "حداشر ألف وخمسمية جنيه" },
+    { "display": "12,900 ج.م", "spoken": "اتناشر ألف وتسعمية جنيه" },
+    { "display": "6,000 ج.م", "spoken": "ست تلاف جنيه" }
+  ]
+}

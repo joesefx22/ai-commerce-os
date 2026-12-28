@@ -1,0 +1,9 @@
+{
+  "client_id": "am-elixir",
+  "locale": "ar-EG",
+  "entries": [
+    { "display": "A&M Elixir", "spoken": "إيه آند إم إلكسير" },
+    { "display": "Eau de Parfum", "spoken": "أو دو بارفان" },
+    { "display": "100ml", "spoken": "ميت مللي" }
+  ]
+}

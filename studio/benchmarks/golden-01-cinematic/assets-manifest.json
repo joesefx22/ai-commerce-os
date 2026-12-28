@@ -1,0 +1,52 @@
+{
+  "project_id": "golden-01-cinematic",
+  "client_id": "ace-gear",
+  "assets": [
+    {
+      "asset_id": "asset_hook_broll",
+      "scene_id": "scene_01",
+      "type": "video",
+      "source": "google_flow_veo",
+      "path": "media/01_hook_ball.mp4",
+      "identity_locked": false,
+      "rights_status": "ai_generated_commercial_ok",
+      "approved": false,
+      "notes": "ولّد اللقطة بالبرومبت الموجود في storyboard.json واحفظها هنا (أو اتركها لصورة ملعب بادل حقيقية)"
+    },
+    {
+      "asset_id": "asset_babolat_hero",
+      "scene_id": "scene_02",
+      "type": "image",
+      "source": "original_product_image",
+      "product_id": "babolat-technical-viper-2026",
+      "path": "media/02_racket_real.png",
+      "fallback_url": "https://ace-gear-store-3vk1.vercel.app/images/cards/padel-card.webp",
+      "identity_locked": true,
+      "rights_status": "owned_store_asset",
+      "approved": true,
+      "notes": "ممنوع تعديل شكل المضرب أو الشعار بالذكاء الاصطناعي"
+    },
+    {
+      "asset_id": "asset_babolat_macro",
+      "scene_id": "scene_03",
+      "type": "image",
+      "source": "original_product_macro",
+      "product_id": "babolat-technical-viper-2026",
+      "path": "media/03_racket_macro.jpg",
+      "identity_locked": true,
+      "rights_status": "owned_store_asset",
+      "approved": false,
+      "notes": "صورة قريبة لخامة الكربون 12K أو الفريم"
+    },
+    {
+      "asset_id": "asset_music_bed",
+      "scene_id": "all",
+      "type": "audio",
+      "source": "licensed_royalty_free",
+      "path": "media/music.mp3",
+      "license_url": "",
+      "approved": false,
+      "notes": "تراك رياضي بدون غناء مع حفظ رابط الرخصة"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "client_id": "am-elixir",
+  "brand_name": "A&M Elixir",
+  "brand_name_ar": "إيه آند إم إلكسير",
+  "industry": "Luxury Fragrances & Perfumes (Egypt)",
+  "identity": {
+    "primary_color": "#D4AF37",
+    "secondary_color": "#0A0908",
+    "surface_color": "#161412",
+    "text_color": "#F5F1E8",
+    "font_ar": "Amiri",
+    "font_en": "Playfair Display"
+  },
+  "target_audience": {
+    "location": "Egypt",
+    "segments": ["محبو العطور الفاخرة ذات الثبات العالي والهدايا الراقية"]
+  },
+  "tone_of_voice": {
+    "dialect": "ar-EG",
+    "style": "هادي، راقي، حسي، جمل قصيرة فخمة بدون استعجال أو نبرة تخفيضات شعبية",
+    "forbidden_phrases": ["الحق العرض", "تحطيم أسعار", "بسرعة قبل ما يخلص"]
+  },
+  "visual_direction": {
+    "default_style": "Warm Luxury Editorial",
+    "lighting": "إضاءة ذهبية دافئة، انعكاسات زجاج، رذاذ عطر بالعرض البطيء",
+    "camera_feel": "حركة بطيئة ناعمة جداً (Slow dolly & macro glass reflections)"
+  },
+  "brand_rules": {
+    "product_identity_lock": true,
+    "never_fabricate_price_or_stock": true
+  },
+  "voice_profile": {
+    "accent": "مصري هادي عميق",
+    "delivery": "إيقاع بطيء وواثق مع وقفات محسوبة",
+    "preferred_gender": "male"
+  },
+  "music_identity": "Minimal atmospheric luxury strings / deep ambient piano",
+  "cta_rules": {
+    "primary_cta": "اكتشف مجموعتنا الآن عبر A&M Elixir"
+  }
+}

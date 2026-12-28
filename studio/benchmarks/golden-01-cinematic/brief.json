@@ -1,0 +1,40 @@
+{
+  "project_id": "golden-01-cinematic",
+  "client_id": "ace-gear",
+  "benchmark_type": "01_cinematic_sport_product",
+  "production_tier": "premium",
+  "creative_concept": "Cinematic Power & Precision",
+  "objective": "sales_and_brand_authority",
+  "platform": "instagram_reels",
+  "aspect_ratios": ["9:16"],
+  "target_duration_sec": 18,
+  "product_truth": {
+    "source": "supabase:v_ops_catalog_rich",
+    "verified_at": "2026-12-28",
+    "product_title": "Babolat Technical Viper 2026",
+    "condition": "new",
+    "price_egp": 11500,
+    "original_price_egp": 12900,
+    "available_qty": 5,
+    "specs": {
+      "weight_grams": 365,
+      "shape": "diamond",
+      "balance": "head_heavy",
+      "surface": "12K Carbon",
+      "core": "Hard EVA",
+      "thickness_mm": 38
+    },
+    "shipping": "مجاني بالكامل (الطلب فوق 6,000 ج.م)"
+  },
+  "core_angle": "الفرق بين سماش عادي وسماش يخلص النقطة مش القوة بس — هو هندسة الكربون والتوازن",
+  "hook_variants_for_ab_test": [
+    "لما الكورة تطلع عالية قدام النت، المضرب ده معمول عشان النقطة تخلص هنا.",
+    "لو بتضرب سماش بكل قوتك والكورة لسه بترجع، المشكلة مش في إيدك."
+  ],
+  "approvals": {
+    "script": "pending_human_review",
+    "storyboard": "pending_human_review",
+    "audio": "pending_bakeoff",
+    "final_video": "not_started"
+  }
+}

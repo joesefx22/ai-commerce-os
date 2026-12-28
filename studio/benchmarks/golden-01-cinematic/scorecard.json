@@ -1,0 +1,13 @@
+{
+  "project_id": "golden-01-cinematic",
+  "passing_threshold": 40,
+  "max_score": 50,
+  "criteria": {
+    "hook_scroll_stop_10": null,
+    "voice_and_pronunciation_10": null,
+    "product_truth_and_identity_lock_10": null,
+    "motion_design_and_captions_10": null,
+    "cta_clarity_and_pacing_10": null
+  },
+  "reviewer_notes": ""
+}

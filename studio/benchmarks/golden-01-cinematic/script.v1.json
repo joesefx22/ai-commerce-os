@@ -1,0 +1,47 @@
+{
+  "version": "1.0",
+  "project_id": "golden-01-cinematic",
+  "language": "ar-EG",
+  "scenes": [
+    {
+      "scene_id": "scene_01",
+      "role": "hook",
+      "target_sec": 4.0,
+      "display_text": "النقطة بتخلص هنا.",
+      "spoken_text": "لما الكورة تطلع عالية قدام النت، المضرب ده معمول عشان النقطة تخلص هنا.",
+      "subtitle_text": "لما الكورة تطلع عالية قدام النت، المضرب ده معمول عشان النقطة تخلص هنا.",
+      "emphasis_words": ["النت", "تخلص هنا"]
+    },
+    {
+      "scene_id": "scene_02",
+      "role": "product_reveal_specs",
+      "target_sec": 5.5,
+      "display_text": "Babolat Technical Viper 2026",
+      "display_metrics": ["12K Carbon", "365g", "Diamond Shape"],
+      "spoken_text": "بابولات تيكنيكال فايبر ألفين ستة وعشرين. وش اتناشر كيه كاربون، وزن تلتمية خمسة وستين جرام، وشكل ماسي يدّيك أعلى باور في السماش.",
+      "subtitle_text": "Babolat Technical Viper 2026 — وش 12K Carbon، وزن 365 جم، وشكل ماسي لأعلى باور في السماش.",
+      "emphasis_words": ["12K Carbon", "365 جم", "أعلى باور"]
+    },
+    {
+      "scene_id": "scene_03",
+      "role": "trust_and_craft",
+      "target_sec": 4.0,
+      "display_text": "أصلي 100% ومفحوص",
+      "display_metrics": ["فحص فني قبل الشحن", "شحن مجاني لكل مصر"],
+      "spoken_text": "في إيس جير، كل مضرب أصلي مية في المية وبيعدّي على فحص فني قبل ما يوصلك، والشحن عليه مجاني لأي مكان في مصر.",
+      "subtitle_text": "في Ace Gear كل مضرب أصلي 100% ومفحوص قبل الشحن، والشحن مجاني لكل مصر.",
+      "emphasis_words": ["أصلي 100%", "شحن مجاني"]
+    },
+    {
+      "scene_id": "scene_04",
+      "role": "offer_and_cta",
+      "target_sec": 4.5,
+      "display_text": "11,500 ج.م",
+      "old_price_display": "12,900 ج.م",
+      "cta_display": "اطلب الآن — Ace Gear Store",
+      "spoken_text": "سعره دلوقتي حداشر ألف وخمسمية جنيه بدل اتناشر ألف وتسعمية. اطلبه من إيس جير ستور، وادفع إنستا باي أو عند الاستلام.",
+      "subtitle_text": "دلوقتي 11,500 ج.م بدل 12,900 ج.م — اطلب من Ace Gear Store بـ InstaPay أو عند الاستلام.",
+      "emphasis_words": ["11,500 ج.م", "Ace Gear Store"]
+    }
+  ]
+}

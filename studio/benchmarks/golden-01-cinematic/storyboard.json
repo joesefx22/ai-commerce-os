@@ -1,0 +1,40 @@
+{
+  "project_id": "golden-01-cinematic",
+  "visual_style": "Dark Studio Sport Cinematic",
+  "pacing": "cinematic_punchy",
+  "transitions": "whip_slide_and_flash_cut",
+  "scenes": [
+    {
+      "scene_id": "scene_01",
+      "shot_type": "AI Cinematic B-Roll (Background/Atmosphere only — no distorted logo)",
+      "visual_description": "لقطة سينمائية قريبة بالعرض البطيء لكرة بادل صفراء تصطدم بشبكة إضاءة زرقاء في ملعب ليلي مع غبار ضوئي خفيف، ثم دخول عنوان حركي ضخم (النقطة بتخلص هنا).",
+      "external_tool_prompt": {
+        "tool": "Google Flow (Veo) — 9:16 vertical, 5 seconds",
+        "prompt": "Ultra-cinematic 9:16 vertical slow-motion shot inside a sleek dark night padel court, dramatic cold cyan rim lighting, a bright yellow padel ball suspended mid-air with fine chalk dust particles glowing in volumetric light beams, shallow depth of field, shot on RED Komodo 85mm lens, high contrast dark background, no text, no logos."
+      },
+      "motion_overlay": "Kinetic large Arabic typography centered in upper third with subtle cyan glow"
+    },
+    {
+      "scene_id": "scene_02",
+      "shot_type": "Identity-Locked Product Compositing",
+      "visual_description": "صورة المضرب الأصلية الحقيقية (identity_locked) مفرّغة أو مدمجة فوق خلفية كربون داكنة بإضاءة سيان متحركة، مع عداد رقمي للوزن 365g وكروت زجاجية ناعمة تدخل من اليمين بالتتابع.",
+      "external_tool_prompt": {
+        "tool": "Nano Banana / Whisk (Background Plate ONLY — real racket composited on top)",
+        "prompt": "Dark minimalist luxury sports studio background 9:16 vertical, subtle matte carbon fiber texture on dark slate podium, dramatic cyan and deep blue volumetric rim lighting from behind, soft fog on floor, clean center space for product compositing, photorealistic, no product, no text."
+      },
+      "motion_overlay": "Floating 3D tilt on locked product PNG + animated counter (0 -> 365g) + 3 sleek glass spec tags"
+    },
+    {
+      "scene_id": "scene_03",
+      "shot_type": "Macro Detail / Authenticity Proof",
+      "visual_description": "لقطة قريبة (Macro) حقيقية لسطح الكربون 12K في المضرب أو تصوير يدك بتفحص الفريم + شريط فحص ضوئي (Scan line) يمر على المضرب مع ظهور شارة أصلي 100% وشحن مجاني.",
+      "motion_overlay": "Vertical cyan light-scan sweep + crisp vector checkmark badge"
+    },
+    {
+      "scene_id": "scene_04",
+      "shot_type": "Hero Price Reveal & CTA",
+      "visual_description": "المضرب في الأعلى بإضاءة هادئة، السعر القديم 12,900 ج.م يتشطب بحركة حمراء سريعة، السعر الجديد 11,500 ج.م ينزل بلمعة ضوئية، وتحته شعار Ace Gear Store ووسائل الدفع (InstaPay / COD).",
+      "motion_overlay": "Animated strikethrough + metallic light sweep on CTA button"
+    }
+  ]
+}

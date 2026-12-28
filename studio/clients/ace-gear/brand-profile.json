@@ -1,0 +1,56 @@
+{
+  "client_id": "ace-gear",
+  "brand_name": "Ace Gear Store",
+  "brand_name_ar": "إيس جير ستور",
+  "industry": "Padel, Tennis & Court Footwear E-Commerce (Egypt)",
+  "identity": {
+    "primary_color": "#00B8FF",
+    "secondary_color": "#07090D",
+    "surface_color": "#101620",
+    "text_color": "#F7F7F5",
+    "danger_color": "#FF4D5E",
+    "font_ar": "Cairo",
+    "font_en": "Montserrat",
+    "logo_path": "clients/ace-gear/logo.png"
+  },
+  "target_audience": {
+    "location": "Egypt (Cairo, Giza, Alexandria, Delta)",
+    "segments": [
+      "لاعبو البادل المتوسطون والمتقدمون الباحثون عن باور وثبات حقيقي",
+      "لاعبو التنس والباحثون عن مضارب أصلية جديدة أو كسر زيرو مفحوصة",
+      "مبتدئو البادل الباحثون عن ترشيح أمين بدون تضييع فلوس في مضرب غلط"
+    ]
+  },
+  "tone_of_voice": {
+    "dialect": "ar-EG",
+    "style": "شبابي رياضي واثق، خبير في الملعب، صريح ومباشر بدون مبالغة دعائية أو لغة روبوتية",
+    "forbidden_phrases": [
+      "نقدم لكم اليوم",
+      "هل تبحث عن",
+      "لا تفوت الفرصة الذهبية",
+      "أفضل منتج في العالم",
+      "يسعدني مساعدتك"
+    ]
+  },
+  "visual_direction": {
+    "default_style": "Dark Studio Sport Cinematic",
+    "lighting": "Rim lighting بألوان سيان باردة وتباين عالي على خامة الكربون",
+    "camera_feel": "Macro textures + حركة كاميرا سلسة سريعة الإيقاع بدون اهتزاز عشوائي"
+  },
+  "brand_rules": {
+    "product_identity_lock": true,
+    "never_fabricate_price_or_stock": true,
+    "padel_vs_tennis_strict_separation": "ممنوع تماماً استخدام مصطلحات أو صور التنس في إعلانات البادل والعكس",
+    "shipping_truth": "شحن مجاني للطلبات من 6,000 ج.م فأكثر — القاهرة والجيزة 65 ج.م، الإسكندرية 85 ج.م"
+  },
+  "voice_profile": {
+    "accent": "مصري طبيعي (القاهرة)",
+    "delivery": "إيقاع ريلز واثق ومتحمس بدون صراخ",
+    "preferred_gender": "male"
+  },
+  "music_identity": "Modern sporty electronic / clean bass pulse بدون صوت غناء يزاحم التعليق",
+  "cta_rules": {
+    "primary_cta": "اطلب دلوقتي من Ace Gear Store — الدفع InstaPay أو عند الاستلام",
+    "trust_badges": ["أصلي 100%", "فحص فني كامل", "شحن مجاني فوق 6,000 ج.م"]
+  }
+}

@@ -17,3 +17,10 @@ build/
 *.wav
 *.log
 .DS_Store
+# AI Creative Studio V3 heavy media (stored in Object Storage, not Git)
+studio/**/audio-tests/
+studio/**/renders/
+studio/**/previews/
+studio/**/media/*.mp4
+studio/**/media/*.mov
+studio/**/generated/*.mp4
