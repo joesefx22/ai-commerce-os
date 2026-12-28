@@ -1,0 +1,103 @@
+name: Ace Gear Video Engine (Cloud Render)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "نوع الفيديو (promo-reel قالب إعلاني | auto-edit-raw قص صمت وترجمة)"
+        required: true
+        default: "promo-reel"
+        type: choice
+        options:
+          - promo-reel
+          - auto-edit-raw
+      title:
+        description: "عنوان المنتج (لوضع promo-reel)"
+        required: false
+        default: "مضرب بادل بابولات Technical Viper 2026"
+      subtitle:
+        description: "وصف قصير (لوضع promo-reel)"
+        required: false
+        default: "كربون 12K أصلي 100% — شحن مجاني لكل مصر"
+      priceEgp:
+        description: "السعر الحالي (ج.م)"
+        required: false
+        default: "11,500"
+      oldPriceEgp:
+        description: "السعر قبل الخصم (اختياري)"
+        required: false
+        default: "12,900"
+      imageUrl:
+        description: "رابط صورة المنتج"
+        required: false
+        default: "https://ace-gear-store-3vk1.vercel.app/images/cards/padel-card.webp"
+      rawVideoUrl:
+        description: "رابط تحميل مباشر للفيديو الخام (لوضع auto-edit-raw فقط)"
+        required: false
+        default: ""
+
+jobs:
+  render-video:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Render Branded Promo Reel with Remotion
+        if: github.event.inputs.mode == 'promo-reel'
+        working-directory: apps/video-engine
+        env:
+          REEL_TITLE: ${{ github.event.inputs.title }}
+          REEL_SUBTITLE: ${{ github.event.inputs.subtitle }}
+          REEL_PRICE: ${{ github.event.inputs.priceEgp }}
+          REEL_OLD_PRICE: ${{ github.event.inputs.oldPriceEgp }}
+          REEL_IMAGE: ${{ github.event.inputs.imageUrl }}
+        run: |
+          npm install --no-audit --no-fund
+          node -e '
+            const fs = require("fs");
+            fs.mkdirSync("out", { recursive: true });
+            fs.writeFileSync("out/props.json", JSON.stringify({
+              title: process.env.REEL_TITLE,
+              subtitle: process.env.REEL_SUBTITLE,
+              priceEgp: process.env.REEL_PRICE,
+              oldPriceEgp: process.env.REEL_OLD_PRICE,
+              badge: "أصلي ومفحوص 100%",
+              accentColor: "#00B8FF",
+              imageUrl: process.env.REEL_IMAGE,
+              cta: "اطلب الآن من Ace Gear Store"
+            }));
+          '
+          npx remotion render src/index.ts AceProductReel out/reel.mp4 --props=out/props.json
+
+      - name: Auto-Cut Silences & Subtitle Raw Video (FFmpeg)
+        if: github.event.inputs.mode == 'auto-edit-raw'
+        working-directory: apps/video-engine
+        env:
+          RAW_VIDEO_URL: ${{ github.event.inputs.rawVideoUrl }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+          node scripts/auto-edit-raw.mjs
+
+      - name: Upload Final Reel MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: AceGear-Reel-MP4
+          path: apps/video-engine/out/reel.mp4
+          retention-days: 14
+
+      - name: Notify 7oksha on Telegram
+        if: success()
+        env:
+          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
+        run: |
+          curl -fsS -X POST "https://ai-commerce-os-core-api.vercel.app/api/evals/notify" \
+            -H "Content-Type: application/json" \
+            -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}" \
+            -d "{\"text\":\"🎬 الفيديو جاهز للتحميل! (الوضع: ${{ github.event.inputs.mode }})\nافتح GitHub Actions -> Summary -> Artifacts -> AceGear-Reel-MP4\"}"

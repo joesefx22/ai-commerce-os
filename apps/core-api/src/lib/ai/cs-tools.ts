@@ -6,6 +6,7 @@ export interface ToolContext {
   channel: ChannelType;
   senderId: string;
   customerName?: string;
+  evalMode?: boolean;
 }
 
 export const CS_GEMINI_TOOLS = [
@@ -151,6 +152,19 @@ export async function executeCsTool(
 
   if (name === "create_order") {
     const paymentMethod = String(args.payment_method || "cod").toLowerCase();
+
+    if (ctx.evalMode) {
+      return {
+        ok: true,
+        dry_run: true,
+        order_id: 99999,
+        payment_method: paymentMethod === "instapay" ? "instapay" : "cod",
+        exact_total_to_pay_egp: paymentMethod === "instapay" ? "11,499.87" : "11,500.00",
+        instapay_ipa: paymentMethod === "instapay" ? (process.env.INSTAPAY_IPA || "acegear@instapay") : null,
+        reservation_note: "محاكاة اختبار فقط — لم يتم خصم مخزون فعلي.",
+      };
+    }
+
     const { data, error } = await db.rpc("ops_create_ai_order", {
       p_customer_name: String(args.customer_name || "").trim(),
       p_customer_phone: String(args.customer_phone || "").trim(),
@@ -227,6 +241,10 @@ export async function executeCsTool(
 
   if (name === "escalate_to_human") {
     const reason = String(args.reason || "طلب تواصل مع خدمة العملاء");
+    if (ctx.evalMode) {
+      return { ok: true, escalated: true, dry_run: true, reason };
+    }
+
     await db.from("ops_chat_sessions").upsert({
       channel: ctx.channel,
       sender_id: ctx.senderId,

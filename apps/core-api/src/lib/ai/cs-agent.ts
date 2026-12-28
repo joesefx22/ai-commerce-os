@@ -20,7 +20,7 @@ export interface AgentResult {
   escalated: boolean;
 }
 
-interface HistoryRow {
+export interface HistoryRow {
   role: "user" | "assistant";
   content: string;
 }
@@ -30,7 +30,8 @@ async function runWithGemini(
   userMessage: string,
   channel: ChannelType,
   senderId: string,
-  customerName?: string
+  customerName?: string,
+  evalMode?: boolean
 ): Promise<AgentResult> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("Missing GEMINI_API_KEY");
@@ -57,7 +58,7 @@ async function runWithGemini(
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents,
         tools: CS_GEMINI_TOOLS,
-        generationConfig: { temperature: 0.25 },
+        generationConfig: { temperature: 0.2 },
       }),
     });
 
@@ -91,6 +92,7 @@ async function runWithGemini(
         channel,
         senderId,
         customerName,
+        evalMode,
       });
 
       responseParts.push({
@@ -112,7 +114,8 @@ async function runWithGroq(
   userMessage: string,
   channel: ChannelType,
   senderId: string,
-  customerName?: string
+  customerName?: string,
+  evalMode?: boolean
 ): Promise<AgentResult> {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error("Missing GROQ_API_KEY");
@@ -138,7 +141,7 @@ async function runWithGroq(
         messages,
         tools: CS_OPENAI_TOOLS,
         tool_choice: "auto",
-        temperature: 0.25,
+        temperature: 0.2,
       }),
     });
 
@@ -176,6 +179,7 @@ async function runWithGroq(
         channel,
         senderId,
         customerName,
+        evalMode,
       });
 
       messages.push({
@@ -194,11 +198,13 @@ export async function runCustomerServiceAgent(params: {
   senderId: string;
   customerName?: string;
   messageText: string;
+  evalMode?: boolean;
+  customHistory?: HistoryRow[];
 }): Promise<AgentResult> {
   const db = getSupabaseAdmin();
-  let history: HistoryRow[] = [];
+  let history: HistoryRow[] = params.customHistory ? [...params.customHistory] : [];
 
-  if (db) {
+  if (!params.evalMode && db) {
     const { data } = await db
       .from("ops_chat_messages")
       .select("role, content")
@@ -230,7 +236,8 @@ export async function runCustomerServiceAgent(params: {
       params.messageText,
       params.channel,
       params.senderId,
-      params.customerName
+      params.customerName,
+      params.evalMode
     );
   } catch (geminiErr) {
     console.error("Gemini CS failed, falling back to Groq:", geminiErr);
@@ -239,7 +246,8 @@ export async function runCustomerServiceAgent(params: {
       params.messageText,
       params.channel,
       params.senderId,
-      params.customerName
+      params.customerName,
+      params.evalMode
     );
   }
 }

@@ -1,0 +1,33 @@
+name: Run Customer Service Evals (20 Scenarios)
+
+on:
+  schedule:
+    # كل يوم أحد الساعة 12 ظهراً بتوقيت القاهرة
+    - cron: "0 10 * * 0"
+  workflow_dispatch:
+
+jobs:
+  eval-cs-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run 20 CS Agent Scenarios
+        env:
+          CORE_API_URL: "https://ai-commerce-os-core-api.vercel.app"
+          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
+        run: node packages/evals/run-evals.mjs
+
+      - name: Upload Detailed Eval Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CS-Eval-Report
+          path: workspace/eval-report.md
+          retention-days: 30

@@ -1,3 +1,5 @@
 packages:
   - "apps/*"
+  - "!apps/video-engine"
+  - "!apps/android-bank-listener"
   - "packages/*"
