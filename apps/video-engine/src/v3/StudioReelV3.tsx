@@ -2,6 +2,7 @@ import React from "react";
 import {
   AbsoluteFill,
   Audio,
+  Easing,
   Img,
   OffthreadVideo,
   Sequence,
@@ -12,36 +13,106 @@ import {
   useVideoConfig,
 } from "remotion";
 import {
-  FloatingProduct,
+  HeroProductStage,
   KaraokeCaptions,
   KineticTitle,
   PriceStrikeCTA,
   ScanOverlay,
   SpecCounterPill,
 } from "./MotionPrimitives";
+import { AmbientParticles, GiantBackText, LightLeakSweep, StudioSpotlight } from "./VfxLayers";
 import type { BrandThemeV3, StudioReelV3Props, StudioSceneV3 } from "./types";
 
 const SceneStageV3: React.FC<{
   scene: StudioSceneV3;
   sceneIndex: number;
+  isLast: boolean;
+  overlapFrames: number;
   brand: BrandThemeV3;
-}> = ({ scene, sceneIndex, brand }) => {
+}> = ({ scene, sceneIndex, isLast, overlapFrames, brand }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  // انتقال WhipSlide سريع وومضة ضوئية ناعمة في بداية كل مشهد
-  const whip = spring({ frame, fps, config: { damping: 16, stiffness: 160 } });
-  const slideX = sceneIndex === 0 ? 0 : (1 - whip) * (sceneIndex % 2 === 0 ? -90 : 90);
-  const flashOpacity = sceneIndex === 0 ? 0 : interpolate(frame, [0, 7], [0.32, 0], { extrapolateRight: "clamp" });
+  const isLuxury = brand.archetype === "luxury";
+  const isDynamic = brand.archetype === "dynamic";
+  const ov = Math.max(4, overlapFrames);
 
-  const bgZoom = interpolate(frame, [0, Math.max(1, scene.durationInFrames)], [1.05, 1.16], {
+  // حركة الدخول المتداخلة (Whip-Pan + Zoom Punch + Blur للسينمائي/الديناميكي | Dissolve ناعم للفاخر)
+  let enterX = 0;
+  let enterScale = 1;
+  let enterOpacity = 1;
+  let enterBlur = 0;
+
+  if (sceneIndex > 0) {
+    if (isLuxury) {
+      enterOpacity = interpolate(frame, [0, ov], [0, 1], {
+        extrapolateRight: "clamp",
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
+      });
+      enterScale = interpolate(frame, [0, ov], [1.04, 1], { extrapolateRight: "clamp" });
+    } else {
+      const sp = spring({
+        frame,
+        fps,
+        config: { damping: 14, stiffness: isDynamic ? 210 : 175 },
+      });
+      const dir = sceneIndex % 2 === 0 ? -1 : 1;
+      enterX = (1 - sp) * (isDynamic ? 420 : 280) * dir;
+      enterScale = interpolate(frame, [0, ov], [isDynamic ? 1.14 : 1.07, 1], {
+        extrapolateRight: "clamp",
+      });
+      enterOpacity = interpolate(frame, [0, 4], [0, 1], { extrapolateRight: "clamp" });
+      enterBlur = interpolate(frame, [0, 7], [10, 0], { extrapolateRight: "clamp" });
+    }
+  }
+
+  // حركة الخروج المتداخلة تحت المشهد الجديد
+  let exitX = 0;
+  let exitScale = 1;
+  let exitOpacity = 1;
+  let exitBlur = 0;
+
+  if (!isLast && frame >= scene.coreDurationInFrames) {
+    const outFrame = frame - scene.coreDurationInFrames;
+    const p = interpolate(outFrame, [0, ov], [0, 1], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.in(Easing.cubic),
+    });
+    if (isLuxury) {
+      exitOpacity = 1 - p;
+    } else {
+      const dir = (sceneIndex + 1) % 2 === 0 ? 1 : -1;
+      exitX = p * 240 * dir;
+      exitScale = 1 - p * 0.08;
+      exitOpacity = 1 - p;
+      exitBlur = p * 8;
+    }
+  }
+
+  // اهتزاز كاميرا دقيق (Micro Camera Shake) عند ضربة السعر أو بداية المشهد الديناميكي
+  let shakeX = 0;
+  let shakeY = 0;
+  if (!isLuxury && scene.role === "offer_and_cta" && frame >= 10 && frame <= 18) {
+    const decay = 1 - (frame - 10) / 8;
+    shakeX = Math.sin(frame * 2.8) * 10 * decay;
+    shakeY = Math.cos(frame * 3.4) * 8 * decay;
+  }
+
+  const bgZoom = interpolate(frame, [0, Math.max(1, scene.coreDurationInFrames)], [1.06, 1.18], {
     extrapolateRight: "clamp",
   });
-  const orbPulse = 1 + Math.sin(frame / 18) * 0.08;
+  const totalBlur = Math.max(enterBlur, exitBlur);
 
   return (
-    <AbsoluteFill style={{ transform: `translateX(${slideX}px)` }}>
-      {/* الخلفية السينمائية المملوءة (Full-Bleed 9:16 بدون فراغ ميت) */}
+    <AbsoluteFill
+      style={{
+        opacity: Math.min(enterOpacity, exitOpacity),
+        transform: `translate3d(${enterX + exitX + shakeX}px, ${shakeY}px, 0) scale(${enterScale * exitScale})`,
+        filter: totalBlur > 0.2 ? `blur(${totalBlur.toFixed(1)}px)` : undefined,
+      }}
+    >
+      {/* 1) الخلفية الممتلئة (Full-Bleed 9:16) */}
       {scene.mediaType === "video" && scene.mediaFile ? (
         <OffthreadVideo
           src={staticFile(scene.mediaFile)}
@@ -62,97 +133,81 @@ const SceneStageV3: React.FC<{
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            opacity: scene.role === "hook" ? 0.55 : 0.22,
-            filter: scene.role === "hook" ? "brightness(0.65) contrast(1.12)" : "blur(26px) brightness(0.55)",
+            opacity: scene.role === "hook" ? 0.46 : 0.16,
+            filter:
+              scene.role === "hook"
+                ? "brightness(0.55) contrast(1.18) saturate(1.1)"
+                : "blur(32px) brightness(0.45)",
             transform: `scale(${bgZoom})`,
           }}
         />
       ) : null}
 
-      {/* تدرج سينمائي + إضاءة محيطية بألوان البراند */}
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          background: `radial-gradient(circle at 50% 35%, ${brand.primaryColor}2E 0%, rgba(6,8,13,0.78) 58%, ${brand.secondaryColor} 100%)`,
-          transform: `scale(${orbPulse})`,
-        }}
+      {/* 2) إضاءة استوديو متحركة + جزيئات ضوئية + نص خلفي عميق */}
+      <StudioSpotlight
+        primaryColor={brand.primaryColor}
+        secondaryColor={brand.secondaryColor}
+        archetype={brand.archetype}
       />
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          backgroundImage: `radial-gradient(${brand.primaryColor}1E 1.5px, transparent 1.5px)`,
-          backgroundSize: "40px 40px",
-          opacity: 0.45,
-        }}
+      <AmbientParticles primaryColor={brand.primaryColor} archetype={brand.archetype} />
+      <GiantBackText
+        word={scene.backdropWord}
+        primaryColor={brand.primaryColor}
+        archetype={brand.archetype}
       />
 
-      {/* تخطيط المشهد حسب دوره الدرامي (4 تخطيطات مميزة) */}
+      {/* 3) تكوين كل مشهد حسب دوره الدرامي */}
       {scene.role === "hook" ? (
         <AbsoluteFill
           style={{
             justifyContent: "center",
             alignItems: "center",
-            paddingBottom: 240,
+            paddingBottom: 230,
           }}
         >
-          <div
-            style={{
-              backgroundColor: `${brand.primaryColor}22`,
-              border: `2px solid ${brand.primaryColor}`,
-              color: brand.primaryColor,
-              padding: "10px 28px",
-              borderRadius: 999,
-              fontSize: 28,
-              fontWeight: 900,
-              marginBottom: 28,
-              letterSpacing: 1,
-            }}
-          >
-            {brand.brandName.toUpperCase()}
-          </div>
           <KineticTitle
             text={scene.displayText}
             primaryColor={brand.primaryColor}
             textColor={brand.textColor}
-            fontSize={92}
+            archetype={brand.archetype}
+            fontSize={100}
           />
         </AbsoluteFill>
       ) : scene.role === "product_reveal_specs" ? (
-        <AbsoluteFill style={{ paddingTop: 195, alignItems: "center" }}>
+        <AbsoluteFill style={{ paddingTop: 185, alignItems: "center" }}>
           <div
             style={{
               fontSize: 42,
               fontWeight: 900,
               color: brand.textColor,
-              marginBottom: 24,
+              marginBottom: 14,
               textAlign: "center",
-              padding: "0 48px",
+              padding: "0 52px",
               direction: "ltr",
-              textShadow: "0 6px 24px rgba(0,0,0,0.8)",
+              letterSpacing: 0.5,
+              textShadow: "0 8px 26px rgba(0,0,0,0.9)",
             }}
           >
             {scene.displayText}
           </div>
 
-          <FloatingProduct
+          <HeroProductStage
             mediaFile={scene.mediaFile}
+            hasAlpha={scene.hasAlpha}
             primaryColor={brand.primaryColor}
-            surfaceColor={brand.surfaceColor}
-            height={660}
-            zoomRange={[1.0, 1.1]}
-            durationInFrames={scene.durationInFrames}
+            archetype={brand.archetype}
+            height={700}
+            durationInFrames={scene.coreDurationInFrames}
           />
 
           <div
             style={{
-              marginTop: 34,
+              marginTop: 22,
               display: "flex",
               flexWrap: "wrap",
               justifyContent: "center",
-              gap: 18,
-              padding: "0 64px",
+              gap: 16,
+              padding: "0 56px",
             }}
           >
             {scene.displayMetrics.slice(0, 3).map((m, i) => (
@@ -167,46 +222,29 @@ const SceneStageV3: React.FC<{
           </div>
         </AbsoluteFill>
       ) : scene.role === "trust_and_craft" ? (
-        <AbsoluteFill style={{ paddingTop: 210, alignItems: "center" }}>
-          <div
-            style={{
-              position: "relative",
-              width: 840,
-              height: 700,
-              borderRadius: 42,
-              border: `2px solid ${brand.primaryColor}99`,
-              overflow: "hidden",
-              backgroundColor: brand.surfaceColor,
-              boxShadow: `0 28px 90px ${brand.primaryColor}33`,
-            }}
-          >
-            {scene.mediaFile ? (
-              <Img
-                src={staticFile(scene.mediaFile)}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "cover",
-                  transform: `scale(${interpolate(frame, [0, scene.durationInFrames], [1.14, 1.03], { extrapolateRight: "clamp" })})`,
-                }}
-              />
-            ) : null}
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                background: "linear-gradient(180deg, rgba(6,9,14,0.12) 45%, rgba(6,9,14,0.92) 100%)",
-              }}
+        <AbsoluteFill style={{ paddingTop: 195, alignItems: "center" }}>
+          <div style={{ position: "relative", width: "100%", height: 820 }}>
+            <HeroProductStage
+              mediaFile={scene.mediaFile}
+              hasAlpha={scene.hasAlpha}
+              primaryColor={brand.primaryColor}
+              archetype={brand.archetype}
+              height={820}
+              macroMode
+              durationInFrames={scene.coreDurationInFrames}
             />
-            <ScanOverlay primaryColor={brand.primaryColor} durationInFrames={scene.durationInFrames} />
+            <ScanOverlay
+              primaryColor={brand.primaryColor}
+              durationInFrames={scene.coreDurationInFrames}
+            />
 
-            {/* شارة الأصالة والفحص المتحركة */}
+            {/* شارات الثقة والفحص متمركزة بدقة بدون فراغ أسود ميت */}
             <div
               style={{
                 position: "absolute",
-                bottom: 36,
-                left: 36,
-                right: 36,
+                bottom: 24,
+                left: 60,
+                right: 60,
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
@@ -220,10 +258,11 @@ const SceneStageV3: React.FC<{
                   gap: 14,
                   backgroundColor: brand.primaryColor,
                   color: brand.secondaryColor,
-                  padding: "12px 32px",
+                  padding: "14px 36px",
                   borderRadius: 999,
-                  fontSize: 34,
+                  fontSize: 36,
                   fontWeight: 900,
+                  boxShadow: `0 14px 40px ${brand.primaryColor}66`,
                 }}
               >
                 <span>✓</span>
@@ -234,13 +273,14 @@ const SceneStageV3: React.FC<{
                   <div
                     key={i}
                     style={{
-                      backgroundColor: "rgba(10,16,24,0.9)",
+                      backgroundColor: "rgba(8, 13, 22, 0.9)",
                       border: `1.5px solid ${brand.primaryColor}88`,
                       color: brand.textColor,
-                      padding: "12px 24px",
+                      padding: "13px 26px",
                       borderRadius: 18,
-                      fontSize: 28,
+                      fontSize: 30,
                       fontWeight: 800,
+                      boxShadow: "0 12px 28px rgba(0,0,0,0.55)",
                     }}
                   >
                     {m}
@@ -251,14 +291,14 @@ const SceneStageV3: React.FC<{
           </div>
         </AbsoluteFill>
       ) : (
-        <AbsoluteFill style={{ paddingTop: 210, alignItems: "center", gap: 38 }}>
-          <FloatingProduct
+        <AbsoluteFill style={{ paddingTop: 190, alignItems: "center", gap: 28 }}>
+          <HeroProductStage
             mediaFile={scene.mediaFile}
+            hasAlpha={scene.hasAlpha}
             primaryColor={brand.primaryColor}
-            surfaceColor={brand.surfaceColor}
-            height={480}
-            zoomRange={[1.02, 1.08]}
-            durationInFrames={scene.durationInFrames}
+            archetype={brand.archetype}
+            height={520}
+            durationInFrames={scene.coreDurationInFrames}
           />
           <PriceStrikeCTA
             priceText={scene.displayText}
@@ -272,36 +312,30 @@ const SceneStageV3: React.FC<{
         </AbsoluteFill>
       )}
 
-      {/* كابشن Karaoke RTL جوه الـ Safe Zone */}
+      {/* 4) كابشن Karaoke RTL/LTR متوازن داخل منطقة الأمان */}
       <KaraokeCaptions
         words={scene.words}
+        coreDurationInFrames={scene.coreDurationInFrames}
         primaryColor={brand.primaryColor}
         textColor={brand.textColor}
       />
 
-      {/* ومضة انتقال سريعة */}
-      {flashOpacity > 0 ? (
-        <AbsoluteFill
-          style={{
-            backgroundColor: brand.primaryColor,
-            opacity: flashOpacity,
-            pointerEvents: "none",
-          }}
-        />
+      {/* 5) ومضة ضوئية سينمائية عند الانتقال */}
+      {sceneIndex > 0 && !isLuxury ? (
+        <LightLeakSweep primaryColor={brand.primaryColor} activeFrames={12} />
       ) : null}
     </AbsoluteFill>
   );
 };
 
-export const StudioReelV3: React.FC<StudioReelV3Props> = ({ brand, audioFile, scenes }) => {
+export const StudioReelV3: React.FC<StudioReelV3Props> = ({
+  brand,
+  audioFile,
+  overlapFrames,
+  scenes,
+}) => {
   const frame = useCurrentFrame();
-
-  let offset = 0;
-  const positioned = scenes.map((sc, idx) => {
-    const from = offset;
-    offset += sc.durationInFrames;
-    return { sc, idx, from };
-  });
+  const ov = Math.max(4, overlapFrames || 10);
 
   return (
     <AbsoluteFill
@@ -317,30 +351,32 @@ export const StudioReelV3: React.FC<StudioReelV3Props> = ({ brand, audioFile, sc
 
       {audioFile ? <Audio src={staticFile(audioFile)} /> : null}
 
-      {/* أشرطة التقدم العلوية داخل منطقة الأمان */}
+      {/* أشرطة التقدم العلوية */}
       <div
         style={{
           position: "absolute",
-          top: 58,
+          top: 56,
           left: 52,
           right: 52,
           display: "flex",
           gap: 10,
-          zIndex: 50,
+          zIndex: 70,
           direction: "ltr",
         }}
       >
-        {positioned.map(({ sc, idx, from }) => {
-          const pct = interpolate(frame, [from, from + sc.durationInFrames], [0, 100], {
-            extrapolateLeft: "clamp",
-            extrapolateRight: "clamp",
-          });
+        {scenes.map((sc, idx) => {
+          const pct = interpolate(
+            frame,
+            [sc.startFrame, sc.startFrame + sc.coreDurationInFrames],
+            [0, 100],
+            { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+          );
           return (
             <div
               key={idx}
               style={{
                 flex: 1,
-                height: 7,
+                height: 6,
                 borderRadius: 99,
                 backgroundColor: "rgba(255,255,255,0.22)",
                 overflow: "hidden",
@@ -352,6 +388,7 @@ export const StudioReelV3: React.FC<StudioReelV3Props> = ({ brand, audioFile, sc
                   height: "100%",
                   backgroundColor: brand.primaryColor,
                   borderRadius: 99,
+                  boxShadow: `0 0 12px ${brand.primaryColor}`,
                 }}
               />
             </div>
@@ -359,23 +396,23 @@ export const StudioReelV3: React.FC<StudioReelV3Props> = ({ brand, audioFile, sc
         })}
       </div>
 
-      {/* هيدر البراند العلوي */}
+      {/* هيدر البراند العلوي (مرة واحدة بس في الفيديو كله) */}
       <div
         style={{
           position: "absolute",
-          top: 90,
+          top: 86,
           left: 56,
           right: 56,
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          zIndex: 50,
+          zIndex: 70,
         }}
       >
-        <div style={{ fontSize: 30, fontWeight: 900, color: "#E2E8F0" }}>{brand.brandNameAr}</div>
+        <div style={{ fontSize: 28, fontWeight: 900, color: "#E2E8F0" }}>{brand.brandNameAr}</div>
         <div
           style={{
-            fontSize: 30,
+            fontSize: 28,
             fontWeight: 900,
             letterSpacing: 2,
             color: brand.primaryColor,
@@ -386,11 +423,21 @@ export const StudioReelV3: React.FC<StudioReelV3Props> = ({ brand, audioFile, sc
         </div>
       </div>
 
-      {positioned.map(({ sc, idx, from }) => (
-        <Sequence key={sc.sceneId} from={from} durationInFrames={sc.durationInFrames}>
-          <SceneStageV3 scene={sc} sceneIndex={idx} brand={brand} />
-        </Sequence>
-      ))}
+      {scenes.map((sc, idx) => {
+        const isLast = idx === scenes.length - 1;
+        const seqDur = isLast ? sc.coreDurationInFrames : sc.coreDurationInFrames + ov;
+        return (
+          <Sequence key={sc.sceneId} from={sc.startFrame} durationInFrames={seqDur}>
+            <SceneStageV3
+              scene={sc}
+              sceneIndex={idx}
+              isLast={isLast}
+              overlapFrames={ov}
+              brand={brand}
+            />
+          </Sequence>
+        );
+      })}
     </AbsoluteFill>
   );
 };

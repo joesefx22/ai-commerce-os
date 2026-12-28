@@ -8,8 +8,9 @@ const REPO_ROOT = path.resolve(process.cwd(), "../..");
 const PROJECT_REL = (process.env.STUDIO_PROJECT_DIR || "studio/benchmarks/golden-01-cinematic").trim();
 const PROJECT_DIR = path.resolve(REPO_ROOT, PROJECT_REL);
 const VOICE_NAME = (process.env.STUDIO_VOICE || "Orus").trim();
+const ARCHETYPE_INPUT = (process.env.STUDIO_ARCHETYPE || "auto").trim().toLowerCase();
+const SPEED_INPUT = Number(process.env.STUDIO_SPEED || "0");
 
-// قراءة .env محلياً لو السكريبت شغال على جهازك
 function loadEnvIfExists(envPath) {
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
@@ -81,7 +82,31 @@ function getDurationSec(filePath) {
     { encoding: "utf8" }
   ).trim();
   const n = Number(out);
-  return Number.isFinite(n) && n > 0 ? n : 3.5;
+  return Number.isFinite(n) && n > 0 ? n : 3.0;
+}
+
+// اكتشاف تلقائي هل الصورة مفرّغة فعلاً (Transparent Alpha) لتفعيل وضع 3D Cutout تلقائياً
+function detectGenuineAlpha(filePath) {
+  try {
+    const pixFmt = execFileSync(
+      "ffprobe",
+      ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "default=noprint_wrappers=1:nokey=1", filePath],
+      { encoding: "utf8" }
+    )
+      .trim()
+      .toLowerCase();
+    if (!/rgba|bgra|argb|abgr|yuva|ya8|ya16|pal8/.test(pixFmt)) return false;
+
+    const meta = execFileSync(
+      "ffmpeg",
+      ["-v", "error", "-i", filePath, "-vf", "alphaextract,signalstats,metadata=print:file=-", "-frames:v", "1", "-f", "null", "-"],
+      { encoding: "utf8" }
+    );
+    const match = meta.match(/lavfi\.signalstats\.YMIN=(\d+)/);
+    return match ? Number(match[1]) < 235 : false;
+  } catch {
+    return false;
+  }
 }
 
 function formatSrtTime(sec) {
@@ -112,7 +137,7 @@ async function discoverGeminiTtsModel() {
       if (found.length > 0) return [...new Set([...found, ...defaults])];
     }
   } catch {
-    // fallback to defaults
+    // ignore
   }
   return defaults;
 }
@@ -129,7 +154,7 @@ async function synthesizeGeminiBeat(text, voice, direction, models) {
     return cachedWav;
   }
 
-  const promptText = `Read this Egyptian Arabic commercial line naturally in an authentic Cairo Egyptian accent (${direction}). Do not add, translate, or explain any words:\n\n${text}`;
+  const promptText = `Read this Egyptian Arabic commercial line naturally in an authentic Cairo Egyptian accent (${direction}). Keep the delivery crisp and energetic with no long dead pauses. Do not add, translate, or explain any words:\n\n${text}`;
 
   for (const model of models.slice(0, 3)) {
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -172,7 +197,7 @@ async function synthesizeGeminiBeat(text, voice, direction, models) {
         }
         fs.writeFileSync(cachedWav, finalBuf);
         console.log(`   ✅ Gemini TTS (${model} / ${voice}) -> ${Math.round(finalBuf.length / 1024)} KB`);
-        await sleep(1200);
+        await sleep(1000);
         return cachedWav;
       } catch (err) {
         console.warn(`   ⚠️ Gemini TTS attempt ${attempt} failed:`, err instanceof Error ? err.message : String(err));
@@ -209,33 +234,71 @@ async function getWhisperWordTimestamps(wavPath) {
       }));
     }
   } catch {
-    // fallback to clean even distribution
+    // fallback
   }
   return null;
 }
 
-function alignApprovedWords(subtitleText, emphasisWords, whisperWords, speechDurSec, totalSceneFrames) {
-  const words = String(subtitleText || "")
+// تقسيم الكابشن بشكل متوازن (بلا كلمة يتيمة) مع تعليم كلمات الإنجليزي والأرقام لكتل LTR سليمة
+function buildBalancedBidiWords(subtitleText, emphasisWords, whisperWords, speechDurSec, totalSceneFrames) {
+  const rawTokens = String(subtitleText || "")
+    .replace(/[—–]/g, " ")
     .split(/\s+/)
-    .filter(Boolean);
-  if (words.length === 0) return [];
+    .map((w) => w.replace(/[،,]+$/g, "").trim())
+    .filter((w) => w.length > 0 && w !== "-");
+
+  if (rawTokens.length === 0) return [];
+
+  const isLtrToken = (w) => {
+    const hasArabic = /[\u0600-\u06FF]/.test(w);
+    if (hasArabic) return false;
+    return /[A-Za-z0-9]/.test(w);
+  };
+
+  // توزيع متوازن لعدد الكلمات في كل سطر (مثلاً 9 كلمات -> 3+3+3 بدل 4+4+1)
+  const n = rawTokens.length;
+  const maxPerLine = 4;
+  const numLines = Math.max(1, Math.ceil(n / maxPerLine));
+  const baseSize = Math.floor(n / numLines);
+  const rem = n % numLines;
+
+  const lineIndices = new Array(n).fill(0);
+  let cursor = 0;
+  for (let line = 0; line < numLines; line++) {
+    const count = baseSize + (line < rem ? 1 : 0);
+    for (let k = 0; k < count && cursor < n; k++) {
+      lineIndices[cursor++] = line;
+    }
+  }
+
+  // منع فصل بادئة "بـ" عن الكلمة الإنجليزي التي تليها مثل "بـ InstaPay"
+  for (let i = 0; i < n - 1; i++) {
+    if (rawTokens[i] === "بـ" && lineIndices[i] !== lineIndices[i + 1]) {
+      lineIndices[i] = lineIndices[i + 1];
+    }
+  }
 
   const empNorm = (emphasisWords || []).map((e) => String(e).trim()).filter(Boolean);
   const checkEmphasis = (word) => empNorm.some((phrase) => phrase.includes(word) || word.includes(phrase));
 
-  const n = words.length;
   const result = [];
-
   if (whisperWords && whisperWords.length >= 2) {
     const m = whisperWords.length;
     for (let i = 0; i < n; i++) {
       const mappedIdx = Math.min(m - 1, Math.floor((i * m) / n));
       const nextIdx = Math.min(m - 1, Math.floor(((i + 1) * m) / n));
       const startSec = whisperWords[mappedIdx].start;
-      const endSec = Math.max(startSec + 0.12, whisperWords[nextIdx].end || startSec + 0.25);
+      const endSec = Math.max(startSec + 0.1, whisperWords[nextIdx].end || startSec + 0.22);
       const startFrame = Math.min(totalSceneFrames - 2, Math.max(0, Math.round(startSec * FPS)));
       const endFrame = Math.min(totalSceneFrames, Math.max(startFrame + 3, Math.round(endSec * FPS)));
-      result.push({ word: words[i], startFrame, endFrame, isEmphasis: checkEmphasis(words[i]) });
+      result.push({
+        word: rawTokens[i],
+        startFrame,
+        endFrame,
+        isEmphasis: checkEmphasis(rawTokens[i]),
+        isLtr: isLtrToken(rawTokens[i]),
+        lineIndex: lineIndices[i],
+      });
     }
     return result;
   }
@@ -245,47 +308,89 @@ function alignApprovedWords(subtitleText, emphasisWords, whisperWords, speechDur
   for (let i = 0; i < n; i++) {
     const startFrame = Math.round(i * step);
     const endFrame = Math.max(startFrame + 3, Math.round((i + 1) * step));
-    result.push({ word: words[i], startFrame, endFrame, isEmphasis: checkEmphasis(words[i]) });
+    result.push({
+      word: rawTokens[i],
+      startFrame,
+      endFrame,
+      isEmphasis: checkEmphasis(rawTokens[i]),
+      isLtr: isLtrToken(rawTokens[i]),
+      lineIndex: lineIndices[i],
+    });
   }
   return result;
 }
 
-function generateCinematicBedWav(outPath, totalSec, transitionTimesSec) {
+// توليد تراك موسيقي سينمائي نضيف + مؤثرات انتقال مفلترة (Smooth Low-Passed Whoosh + Sub-Bass Thump بدون أي شوشرة)
+function generateStudioBedWav(outPath, totalSec, transitionTimesSec, archetype) {
   const sampleRate = 44100;
   const totalSamples = Math.ceil(totalSec * sampleRate);
   const pcm = Buffer.alloc(totalSamples * 2);
-  const bpm = 108;
+
+  const isLuxury = archetype === "luxury";
+  const bpm = isLuxury ? 84 : archetype === "dynamic" ? 122 : 114;
   const beatDur = 60 / bpm;
+
+  // فلتر Low-Pass ناعم لتنعيم الـ Whoosh عشان يطلع سينمائي مش تشويش خشن
+  let lp1 = 0;
+  let lp2 = 0;
+  let rng = 123456789;
+  const nextWhite = () => {
+    rng = (rng * 1664525 + 1013904223) >>> 0;
+    return (rng / 2147483648) - 1;
+  };
+
+  const chordRoots = isLuxury
+    ? [110.0, 98.0, 87.31, 98.0] // A2 -> G2 -> F2 -> G2 (warm ambient)
+    : [73.42, 73.42, 87.31, 82.41]; // D2 -> D2 -> F2 -> E2 (dark sport cinema)
 
   for (let i = 0; i < totalSamples; i++) {
     const t = i / sampleRate;
     const beatPos = t % beatDur;
-    const barPos = t % (beatDur * 4);
+    const barIdx = Math.floor(t / (beatDur * 4)) % chordRoots.length;
+    const root = chordRoots[barIdx];
 
-    // Sub-bass cinematic pulse + warm dark pad
-    const kickEnv = Math.exp(-beatPos * 14);
-    const kick = Math.sin(2 * Math.PI * (48 + 42 * Math.exp(-beatPos * 24)) * beatPos) * kickEnv * 0.36;
+    // Kick ناعم ومحكوم
+    const kickEnv = isLuxury ? 0 : Math.exp(-beatPos * 18);
+    const kickFreq = 46 + 52 * Math.exp(-beatPos * 32);
+    const kick = Math.sin(2 * Math.PI * kickFreq * beatPos) * kickEnv * 0.42;
 
-    const root = barPos < beatDur * 2 ? 73.42 : 82.41; // D2 -> E2 (dark dramatic sport vibe)
+    // Off-beat subtle pulse
+    const halfBeat = (t + beatDur * 0.5) % beatDur;
+    const pulseEnv = isLuxury ? 0.5 : Math.exp(-halfBeat * 10);
+    const bassLine = Math.sin(2 * Math.PI * root * t) * 0.24 * (0.55 + 0.45 * pulseEnv);
+
+    // Warm cinematic pad chord
     const pad =
-      (Math.sin(2 * Math.PI * root * t) * 0.22 +
-        Math.sin(2 * Math.PI * root * 1.5 * t) * 0.1 +
-        Math.sin(2 * Math.PI * root * 2 * t) * 0.06) *
-      (0.7 + 0.3 * Math.sin(2 * Math.PI * (t / (beatDur * 2))));
+      (Math.sin(2 * Math.PI * root * 2 * t) * 0.14 +
+        Math.sin(2 * Math.PI * root * 2.996 * t) * 0.09 +
+        Math.sin(2 * Math.PI * root * 4 * t) * 0.05) *
+      (0.75 + 0.25 * Math.sin(2 * Math.PI * (t / (beatDur * 2))));
 
-    const noise = ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 2 - 1;
+    // Smooth filtered whoosh + sub-impact عند كل انتقال مشهد
+    const w = nextWhite();
     let sfx = 0;
     for (const tr of transitionTimesSec) {
       const dt = t - tr;
-      if (dt > -0.22 && dt < 0.16) {
-        const env = Math.cos(((dt + 0.03) / 0.22) * (Math.PI / 2));
-        sfx += noise * Math.max(0, env) * 0.3 + Math.sin(2 * Math.PI * 58 * (dt + 0.22)) * Math.max(0, env) * 0.25;
+      if (dt > -0.24 && dt < 0.24) {
+        const norm = (dt + 0.24) / 0.48; // 0 -> 1
+        const bell = Math.sin(norm * Math.PI);
+        const alpha = 0.03 + 0.09 * bell; // حركة تردد الفلتر تدي إحساس هواء سينمائي ناعم
+        lp1 += alpha * (w - lp1);
+        lp2 += alpha * (lp1 - lp2);
+        const whoosh = lp2 * bell * (isLuxury ? 0.22 : 0.48);
+
+        let thump = 0;
+        if (dt >= 0 && dt < 0.22 && !isLuxury) {
+          const tEnv = Math.exp(-dt * 16);
+          thump = Math.sin(2 * Math.PI * (62 - dt * 110) * dt) * tEnv * 0.44;
+        }
+        sfx += whoosh + thump;
       }
     }
 
-    const fadeIn = Math.min(1, t / 0.45);
-    const fadeOut = Math.min(1, Math.max(0, (totalSec - t) / 1.0));
-    const sample = Math.max(-0.95, Math.min(0.95, (kick + pad + sfx) * fadeIn * fadeOut));
+    const fadeIn = Math.min(1, t / 0.35);
+    const fadeOut = Math.min(1, Math.max(0, (totalSec - t) / 0.9));
+    const sample = Math.max(-0.92, Math.min(0.92, (kick + bassLine + pad + sfx) * fadeIn * fadeOut));
     pcm.writeInt16LE(Math.round(sample * 32767), i * 2);
   }
 
@@ -300,10 +405,9 @@ async function resolveSceneMedia(sceneId, index, manifest, qcWarnings) {
 
   if (!chosen) {
     qcWarnings.push(`Scene ${sceneId}: no asset found in assets-manifest.json`);
-    return { mediaFile: "", mediaType: "none", identityLocked: false };
+    return { mediaFile: "", mediaType: "none", hasAlpha: false, identityLocked: false };
   }
 
-  // 1) فحص وجود الملف المحلي جوه مجلد المشروع أولاً (صورة أو فيديو خام)
   const localAbs = chosen.path ? path.join(PROJECT_DIR, chosen.path) : "";
   if (localAbs && fs.existsSync(localAbs)) {
     const ext = path.extname(localAbs).toLowerCase();
@@ -332,18 +436,19 @@ async function resolveSceneMedia(sceneId, index, manifest, qcWarnings) {
         outPath
       );
       execFileSync("ffmpeg", args, { stdio: "ignore" });
-      return { mediaFile: outName, mediaType: "video", identityLocked: Boolean(chosen.identity_locked) };
+      return { mediaFile: outName, mediaType: "video", hasAlpha: false, identityLocked: Boolean(chosen.identity_locked) };
     } else {
       const outName = `v3_scene_${index}${ext || ".png"}`;
-      fs.copyFileSync(localAbs, path.join(publicDir, outName));
-      return { mediaFile: outName, mediaType: "image", identityLocked: Boolean(chosen.identity_locked) };
+      const destPath = path.join(publicDir, outName);
+      fs.copyFileSync(localAbs, destPath);
+      const hasAlpha = typeof chosen.is_cutout === "boolean" ? chosen.is_cutout : detectGenuineAlpha(destPath);
+      return { mediaFile: outName, mediaType: "image", hasAlpha, identityLocked: Boolean(chosen.identity_locked) };
     }
   }
 
-  // 2) لو الملف المحلي لسه مترفعش، استخدم fallback_url الخاص بنفس المنتج (بادل فقط — بدون خلط منتجات)
   const fallbackUrl = chosen.fallback_url || heroFallback?.fallback_url || "";
   if (fallbackUrl) {
-    qcWarnings.push(`Scene ${sceneId}: local file (${chosen.path}) not present yet -> used approved product fallback URL`);
+    qcWarnings.push(`Scene ${sceneId}: local file (${chosen.path}) not present -> used approved product fallback URL`);
     try {
       const res = await fetch(fallbackUrl, { signal: AbortSignal.timeout(12000) });
       if (res.ok) {
@@ -351,20 +456,28 @@ async function resolveSceneMedia(sceneId, index, manifest, qcWarnings) {
         const ct = (res.headers.get("content-type") || "").toLowerCase();
         const ext = ct.includes("png") ? ".png" : ct.includes("webp") ? ".webp" : ".jpg";
         const outName = `v3_scene_${index}${ext}`;
-        fs.writeFileSync(path.join(publicDir, outName), buf);
-        return { mediaFile: outName, mediaType: "image", identityLocked: true };
+        const destPath = path.join(publicDir, outName);
+        fs.writeFileSync(destPath, buf);
+        const hasAlpha = detectGenuineAlpha(destPath);
+        return { mediaFile: outName, mediaType: "image", hasAlpha, identityLocked: true };
       }
     } catch {
       qcWarnings.push(`Scene ${sceneId}: failed downloading fallback_url`);
     }
   }
 
-  return { mediaFile: "", mediaType: "none", identityLocked: false };
+  return { mediaFile: "", mediaType: "none", hasAlpha: false, identityLocked: false };
+}
+
+function getBackdropWord(role, brandName) {
+  if (role === "hook") return "POWER";
+  if (role === "product_reveal_specs") return "PRO SPEC";
+  if (role === "trust_and_craft") return "100% REAL";
+  return (brandName || "STUDIO").split(/\s+/)[0].toUpperCase();
 }
 
 async function main() {
-  console.log(`=== AI Creative Studio V3 Pipeline ===`);
-  console.log(`Project: ${PROJECT_REL} | Voice: ${VOICE_NAME}`);
+  console.log("=== AI Creative Studio V3.5 Production Pipeline ===");
 
   const brief = readJson(path.join(PROJECT_DIR, "brief.json"));
   const scriptPath = getLatestScriptPath(PROJECT_DIR);
@@ -372,10 +485,30 @@ async function main() {
   const manifest = readJson(path.join(PROJECT_DIR, "assets-manifest.json"));
   const brandProfile = readJson(path.join(REPO_ROOT, `studio/clients/${brief.client_id}/brand-profile.json`));
 
+  const resolvedArchetype =
+    ["cinematic", "dynamic", "luxury"].includes(ARCHETYPE_INPUT)
+      ? ARCHETYPE_INPUT
+      : brief.benchmark_type?.includes("luxury")
+        ? "luxury"
+        : brief.benchmark_type?.includes("dynamic")
+          ? "dynamic"
+          : "cinematic";
+
+  const defaultSpeed =
+    SPEED_INPUT >= 0.85 && SPEED_INPUT <= 1.35
+      ? SPEED_INPUT
+      : resolvedArchetype === "luxury"
+        ? 1.0
+        : resolvedArchetype === "dynamic"
+          ? 1.15
+          : 1.12;
+
+  const overlapFrames = resolvedArchetype === "luxury" ? 14 : 10;
+  console.log(`Project: ${PROJECT_REL} | Voice: ${VOICE_NAME} | Archetype: ${resolvedArchetype} | Speed: ${defaultSpeed}x`);
+
   const qcWarnings = [];
   const qcErrors = [];
 
-  // بوابة فحص Product Truth (التأكد إن السعر المذكور في السكريبت يطابق brief.json)
   const truthPrice = String(brief.product_truth?.price_egp || "");
   const truthFormatted = truthPrice ? Number(truthPrice).toLocaleString("en-US") : "";
   const allDisplayAndSubs = script.scenes.map((s) => `${s.display_text} ${s.subtitle_text}`).join(" ");
@@ -386,41 +519,42 @@ async function main() {
   console.log("1) Discovering Gemini TTS model...");
   const ttsModels = await discoverGeminiTtsModel();
 
-  const paddedWavs = [];
+  const sceneWavs = [];
   const scenesOut = [];
   const srtLines = [];
   const transitionTimes = [];
-  let cursorSec = 0;
+  let cursorFrames = 0;
 
   for (let i = 0; i < script.scenes.length; i++) {
     const sc = script.scenes[i];
+    const isLast = i === script.scenes.length - 1;
     console.log(`\n2.${i + 1}) Processing ${sc.scene_id} (${sc.role})...`);
 
-    // فحص طول العنوان على الشاشة (Safe Zone Overflow Check)
     if (String(sc.display_text || "").split(/\s+/).length > 7) {
-      qcWarnings.push(`Scene ${sc.scene_id}: display_text has >7 words (might wrap tightly on screen)`);
+      qcWarnings.push(`Scene ${sc.scene_id}: display_text has >7 words`);
     }
 
-    // تجهيز الميديا (فيديو مقصوص أو صورة محلية أو Fallback معتمد)
     const media = await resolveSceneMedia(sc.scene_id, i, manifest, qcWarnings);
+    console.log(`   🖼️  Media: ${media.mediaFile || "none"} (type=${media.mediaType}, alphaCutout=${media.hasAlpha})`);
 
-    // تجهيز الصوت (يدعم beats متعددة بالمشاعر والوقفات أو spoken_text مباشر)
-    const beats = Array.isArray(sc.beats) && sc.beats.length > 0
-      ? sc.beats
-      : [
-          {
-            spoken_text: sc.spoken_text,
-            direction: sc.role === "hook"
-              ? "confident engaging Egyptian sports commercial voice, crisp punchy hook"
-              : sc.role === "offer_and_cta"
-                ? "strong persuasive confident Egyptian commercial closing"
-                : "confident warm Cairo Egyptian sports commercial narrator",
-            voice: VOICE_NAME,
-            gain_db: 0,
-            speed: 1.0,
-            pause_after_sec: i === script.scenes.length - 1 ? 0.75 : 0.25,
-          },
-        ];
+    const beats =
+      Array.isArray(sc.beats) && sc.beats.length > 0
+        ? sc.beats
+        : [
+            {
+              spoken_text: sc.spoken_text,
+              direction:
+                sc.role === "hook"
+                  ? "energetic engaging Cairo Egyptian sports commercial hook, crisp confident pace"
+                  : sc.role === "offer_and_cta"
+                    ? "strong punchy persuasive Cairo Egyptian commercial closing"
+                    : "confident enthusiastic Cairo Egyptian sports commercial narrator",
+              voice: VOICE_NAME,
+              gain_db: 0,
+              speed: defaultSpeed,
+              pause_after_sec: isLast ? 0.5 : 0.14,
+            },
+          ];
 
     const beatWavs = [];
     for (let b = 0; b < beats.length; b++) {
@@ -428,21 +562,42 @@ async function main() {
       const rawWav = await synthesizeGeminiBeat(
         beat.spoken_text,
         beat.voice || VOICE_NAME,
-        beat.direction || "confident natural Cairo Egyptian commercial voice",
+        beat.direction || "confident crisp Cairo Egyptian commercial voice",
         ttsModels
       );
+
+      // قص الصمت الميت من بداية ونهاية الجملة عشان الإيقاع يطلع مشدود زي الريلز الاحترافية
+      const trimmedWav = path.join(workDir, `scene_${i}_beat_${b}_trim.wav`);
+      try {
+        execFileSync(
+          "ffmpeg",
+          [
+            "-y",
+            "-i",
+            rawWav,
+            "-af",
+            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB,areverse,silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB,areverse",
+            trimmedWav,
+          ],
+          { stdio: "ignore" }
+        );
+      } catch {
+        fs.copyFileSync(rawWav, trimmedWav);
+      }
+      const sourceForFilter = getDurationSec(trimmedWav) > 0.4 ? trimmedWav : rawWav;
+
       const processedBeat = path.join(workDir, `scene_${i}_beat_${b}.wav`);
-      const filters = [];
-      const spd = Number(beat.speed) || 1.0;
-      if (spd !== 1.0 && spd >= 0.6 && spd <= 1.5) filters.push(`atempo=${spd.toFixed(2)}`);
+      const filters = ["highpass=f=75", "equalizer=f=3200:width_type=h:width=1200:g=1.8"];
+      const spd = Number(beat.speed) || defaultSpeed;
+      if (spd !== 1.0 && spd >= 0.7 && spd <= 1.45) filters.push(`atempo=${spd.toFixed(2)}`);
       const gain = Number(beat.gain_db) || 0;
       if (gain !== 0) filters.push(`volume=${gain}dB`);
-      const pauseSec = Math.max(0.15, Number(beat.pause_after_sec ?? 0.25));
-      filters.push(`apad=pad_dur=${pauseSec}`, "loudnorm=I=-16:TP=-1.5:LRA=11");
+      const pauseSec = Math.max(0.1, Number(beat.pause_after_sec ?? (isLast ? 0.5 : 0.14)));
+      filters.push(`apad=pad_dur=${pauseSec}`, "loudnorm=I=-16:TP=-1.5:LRA=9");
 
       execFileSync(
         "ffmpeg",
-        ["-y", "-i", rawWav, "-af", filters.join(","), "-ar", "44100", "-ac", "2", processedBeat],
+        ["-y", "-i", sourceForFilter, "-af", filters.join(","), "-ar", "44100", "-ac", "2", processedBeat],
         { stdio: "ignore" }
       );
       beatWavs.push(processedBeat);
@@ -458,21 +613,22 @@ async function main() {
     }
 
     const exactDur = getDurationSec(sceneWav);
-    const speechDur = Math.max(1.2, exactDur - (i === script.scenes.length - 1 ? 0.75 : 0.25));
-    const durationInFrames = Math.max(45, Math.round(exactDur * FPS));
+    const tailPad = isLast ? 0.5 : 0.14;
+    const speechDur = Math.max(0.9, exactDur - tailPad);
+    const coreDurationInFrames = Math.max(40, Math.round(exactDur * FPS));
 
-    // استخراج توقيت الكلمات من Groq Whisper ومطابقته مع subtitle_text المعتمد
     const whisperWords = await getWhisperWordTimestamps(sceneWav);
-    console.log(`   📝 Captions timing: ${whisperWords ? `Groq Whisper (${whisperWords.length} words)` : "Proportional fallback"}`);
-    const alignedWords = alignApprovedWords(
+    console.log(`   📝 Captions: ${whisperWords ? `Groq Whisper (${whisperWords.length} words)` : "Proportional"} | Scene Dur: ${exactDur.toFixed(2)}s`);
+
+    const alignedWords = buildBalancedBidiWords(
       sc.subtitle_text,
       sc.emphasis_words,
       whisperWords,
       speechDur,
-      durationInFrames
+      coreDurationInFrames
     );
 
-    const startSec = cursorSec;
+    const startSec = cursorFrames / FPS;
     if (i > 0) transitionTimes.push(startSec);
     srtLines.push(`${i + 1}\n${formatSrtTime(startSec)} --> ${formatSrtTime(startSec + speechDur)}\n${sc.subtitle_text}\n`);
 
@@ -480,24 +636,28 @@ async function main() {
       sceneId: sc.scene_id,
       role: sc.role,
       displayText: String(sc.display_text || ""),
+      backdropWord: String(sc.backdrop_word || getBackdropWord(sc.role, brandProfile.brand_name)),
       displayMetrics: Array.isArray(sc.display_metrics) ? sc.display_metrics.map(String) : [],
       oldPriceDisplay: String(sc.old_price_display || ""),
       ctaDisplay: String(sc.cta_display || ""),
       subtitleText: String(sc.subtitle_text || ""),
       mediaFile: media.mediaFile,
       mediaType: media.mediaType,
+      hasAlpha: media.hasAlpha,
       identityLocked: media.identityLocked,
-      durationInFrames,
+      startFrame: cursorFrames,
+      coreDurationInFrames,
       words: alignedWords,
     });
 
-    paddedWavs.push(sceneWav);
-    cursorSec += durationInFrames / FPS;
+    sceneWavs.push(sceneWav);
+    cursorFrames += coreDurationInFrames;
   }
 
-  console.log("\n3) Stitching voiceover + mixing subtle cinematic bed & transition SFX...");
+  const totalSec = cursorFrames / FPS;
+  console.log(`\n3) Mastering audio with sidechain ducking (Total duration: ${totalSec.toFixed(2)}s)...`);
   const concatList = path.join(workDir, "v3_concat.txt");
-  fs.writeFileSync(concatList, paddedWavs.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"), "utf8");
+  fs.writeFileSync(concatList, sceneWavs.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"), "utf8");
 
   const voiceoverMp3 = path.join(kitDir, "voiceover.mp3");
   execFileSync(
@@ -509,7 +669,7 @@ async function main() {
   const customMusicPath = path.join(PROJECT_DIR, "media/music.mp3");
   const bgTrackPath = fs.existsSync(customMusicPath) ? customMusicPath : path.join(workDir, "v3_bg_bed.wav");
   if (!fs.existsSync(customMusicPath)) {
-    generateCinematicBedWav(bgTrackPath, cursorSec + 0.5, transitionTimes);
+    generateStudioBedWav(bgTrackPath, totalSec + 0.6, transitionTimes, resolvedArchetype);
   }
 
   const finalMixMp3 = path.join(publicDir, "v3_mix.mp3");
@@ -524,7 +684,7 @@ async function main() {
       "-i",
       bgTrackPath,
       "-filter_complex",
-      "[0:a]volume=1.0[v];[1:a]volume=0.14[m];[v][m]amix=inputs=2:duration=first:dropout_transition=2[out]",
+      "[0:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[vo][vo_sc];[1:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.34[bg];[bg][vo_sc]sidechaincompress=threshold=0.03:ratio=5:attack=15:release=240[bg_ducked];[vo][bg_ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.92[out]",
       "-map",
       "[out]",
       "-c:a",
@@ -536,14 +696,16 @@ async function main() {
     { stdio: "ignore" }
   );
 
-  // كتابة تقرير الـ QC الحتمي ($0)
   const qcReport = {
+    engine_version: "V3.5-Commercial",
     project_id: brief.project_id,
     client_id: brief.client_id,
     voice: VOICE_NAME,
+    archetype: resolvedArchetype,
+    speed: defaultSpeed,
     script_file: path.basename(scriptPath),
-    total_duration_sec: Number(cursorSec.toFixed(2)),
-    total_frames: scenesOut.reduce((s, x) => s + x.durationInFrames, 0),
+    total_duration_sec: Number(totalSec.toFixed(2)),
+    total_frames: cursorFrames,
     status: qcErrors.length === 0 ? "PASS" : "FAIL",
     errors: qcErrors,
     warnings: qcWarnings,
@@ -561,10 +723,11 @@ async function main() {
       textColor: brandProfile.identity.text_color,
       dangerColor: brandProfile.identity.danger_color || "#FF4D5E",
       fontAr: brandProfile.identity.font_ar || "Cairo",
-      pacing: brief.benchmark_type?.includes("luxury") ? "luxury" : "cinematic",
+      archetype: resolvedArchetype,
     },
     audioFile: "v3_mix.mp3",
-    totalDurationInFrames: qcReport.total_frames,
+    totalDurationInFrames: cursorFrames,
+    overlapFrames,
     scenes: scenesOut,
   };
 
@@ -573,7 +736,7 @@ async function main() {
   fs.writeFileSync(path.join(kitDir, "captions.srt"), srtLines.join("\n"), "utf8");
   fs.writeFileSync(path.join(kitDir, "script-used.json"), JSON.stringify(script, null, 2), "utf8");
 
-  console.log("\n=== QC Gate Report ($0 Deterministic Check) ===");
+  console.log("\n=== QC Gate Report (V3.5) ===");
   console.log(JSON.stringify(qcReport, null, 2));
   if (qcErrors.length > 0) {
     throw new Error(`QC Gate FAILED: ${qcErrors.join(" | ")}`);

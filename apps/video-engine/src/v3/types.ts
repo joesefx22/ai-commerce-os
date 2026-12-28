@@ -1,3 +1,5 @@
+export type VisualArchetype = "cinematic" | "dynamic" | "luxury";
+
 export interface BrandThemeV3 {
   brandName: string;
   brandNameAr: string;
@@ -7,7 +9,7 @@ export interface BrandThemeV3 {
   textColor: string;
   dangerColor: string;
   fontAr: string;
-  pacing: "cinematic" | "dynamic" | "luxury";
+  archetype: VisualArchetype;
 }
 
 export interface TimedWordV3 {
@@ -15,20 +17,25 @@ export interface TimedWordV3 {
   startFrame: number;
   endFrame: number;
   isEmphasis: boolean;
+  isLtr: boolean;
+  lineIndex: number;
 }
 
 export interface StudioSceneV3 {
   sceneId: string;
   role: "hook" | "product_reveal_specs" | "trust_and_craft" | "offer_and_cta" | string;
   displayText: string;
+  backdropWord: string;
   displayMetrics: string[];
   oldPriceDisplay: string;
   ctaDisplay: string;
   subtitleText: string;
   mediaFile: string;
   mediaType: "image" | "video" | "none";
+  hasAlpha: boolean;
   identityLocked: boolean;
-  durationInFrames: number;
+  startFrame: number;
+  coreDurationInFrames: number;
   words: TimedWordV3[];
 }
 
@@ -37,5 +44,6 @@ export interface StudioReelV3Props {
   brand: BrandThemeV3;
   audioFile: string;
   totalDurationInFrames: number;
+  overlapFrames: number;
   scenes: StudioSceneV3[];
 }

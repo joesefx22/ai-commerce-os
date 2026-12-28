@@ -15,8 +15,18 @@ on:
         options:
           - Orus
           - Puck
+      archetype:
+        description: "ستايل الحركة والإخراج (auto يقرأ من المشروع)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - cinematic
+          - dynamic
+          - luxury
       quality:
-        description: "جودة الرندر (preview-540p للمراجعة السريعة | final-1080p للنشر)"
+        description: "جودة الرندر (preview-540p للمراجعة | final-1080p للنشر)"
         required: true
         default: "preview-540p"
         type: choice
@@ -41,11 +51,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
 
-      - name: Prepare Audio (Gemini TTS), Captions (Whisper) & QC Gate
+      - name: Prepare Audio (Gemini TTS + Sidechain), Bidi Captions & QC Gate
         working-directory: apps/video-engine
         env:
           STUDIO_PROJECT_DIR: ${{ github.event.inputs.project_dir }}
           STUDIO_VOICE: ${{ github.event.inputs.voice }}
+          STUDIO_ARCHETYPE: ${{ github.event.inputs.archetype }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
@@ -63,10 +74,10 @@ jobs:
             npx remotion render src/index.ts StudioReelV3 out/reel-v3-final.mp4 --props=out/props-v3.json --scale=1 --crf=18
           fi
 
-      - name: Upload V3 Render + QC Report + CapCut Kit
+      - name: Upload V3.5 Render + QC Report + CapCut Kit
         uses: actions/upload-artifact@v4
         with:
-          name: StudioV3-${{ github.event.inputs.quality }}-${{ github.event.inputs.voice }}
+          name: StudioV35-${{ github.event.inputs.archetype }}-${{ github.event.inputs.quality }}-${{ github.event.inputs.voice }}
           path: |
             apps/video-engine/out/reel-v3-*.mp4
             apps/video-engine/out/qc-report.json
@@ -81,4 +92,4 @@ jobs:
           curl -fsS -X POST "https://ai-commerce-os-core-api.vercel.app/api/evals/notify" \
             -H "Content-Type: application/json" \
             -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}" \
-            -d "{\"text\":\"🎬 استوديو V3 خلّص الرندر (${{ github.event.inputs.quality }} بصوت ${{ github.event.inputs.voice }})!\nافتح GitHub Actions -> Summary -> Artifacts لتحميل الفيديو + qc-report.json + CapCut Kit.\"}"
+            -d "{\"text\":\"🎬 استوديو V3.5 خلّص الرندر (${{ github.event.inputs.archetype }} | ${{ github.event.inputs.quality }} | ${{ github.event.inputs.voice }})!\nافتح GitHub Actions -> Summary -> Artifacts لتحميل الفيديو + qc-report.json + CapCut Kit.\"}"
