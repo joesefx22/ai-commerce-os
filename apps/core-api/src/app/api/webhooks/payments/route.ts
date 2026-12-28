@@ -5,7 +5,7 @@ import {
   parseBankNotification,
   verifyBankHmac,
 } from "@/lib/security/bank-parser";
-import { createPrepaidShipment } from "@/lib/shipping/bosta";
+import { createPrepaidShipment } from "@/lib/shipping";
 import { approvalKeyboard, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";

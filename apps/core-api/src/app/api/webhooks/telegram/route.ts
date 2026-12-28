@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callGemini, listGeminiModels, routeAI, transcribeVoice } from "@/lib/ai/router";
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
-import { createPrepaidShipment } from "@/lib/shipping/bosta";
+import { createPrepaidShipment } from "@/lib/shipping";
 import { checkAllSites, MONITORED_SITES } from "@/lib/sites";
 import {
   answerCallbackQuery,

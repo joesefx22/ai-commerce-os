@@ -1,64 +1,27 @@
 import { getSupabaseAdmin } from "@/lib/db/supabase";
+import type { ShipmentOutcome, ShippingOrderInfo } from "./types";
 
-export interface ShippingOrderInfo {
-  orderId: number;
-  customerName: string;
-  customerPhone: string;
-  shippingAddress: {
-    governorateName?: string;
-    governorateCode?: string;
-    city?: string | null;
-    addressLine1?: string;
-    addressLine2?: string | null;
-    notes?: string | null;
-  } | null;
-}
-
-export interface ShipmentOutcome {
-  provider: "bosta" | "manual";
-  trackingNumber: string;
-  note: string;
-}
-
-export async function createPrepaidShipment(info: ShippingOrderInfo): Promise<ShipmentOutcome> {
-  const db = getSupabaseAdmin();
+export async function createBostaShipment(info: ShippingOrderInfo): Promise<ShipmentOutcome> {
   const bostaKey = process.env.BOSTA_API_KEY?.trim();
-  const addr = info.shippingAddress || {};
-
-  // لو مفتاح Bosta غير مضاف بعد، نجهز شحنة يدوية وننبهك
   if (!bostaKey) {
-    const manualTracking = `ACE-PREPAID-${info.orderId}`;
-    if (db) {
-      await db.from("shipments").insert({
-        order_id: info.orderId,
-        provider: "manual",
-        tracking_number: manualTracking,
-        status: "pending",
-        cod_expected_minor: 0,
-        cod_settled_minor: 0,
-      });
-    }
-    return {
-      provider: "manual",
-      trackingNumber: manualTracking,
-      note: "تم تجهيز الشحنة بوضع Manual (أضف BOSTA_API_KEY في Vercel لإصدار بوالص Bosta تلقائياً).",
-    };
+    throw new Error("BOSTA_API_KEY is missing");
   }
 
-  // استدعاء Bosta API الرسمي بقيمة تحصيل COD = 0 (مدفوع مسبقاً بـ InstaPay)
+  const addr = info.shippingAddress || {};
+  const cod = Math.max(0, Number(info.codAmountEgp ?? 0));
   const nameParts = info.customerName.trim().split(/\s+/);
   const firstName = nameParts[0] || "Customer";
   const lastName = nameParts.slice(1).join(" ") || "AceGear";
 
   const payload = {
-    type: 10, // Package Delivery
+    type: 10,
     specs: {
       packageDetails: {
         itemsCount: 1,
         description: `Ace Gear Store Order #${info.orderId}`,
       },
     },
-    cod: 0,
+    cod,
     dropOffAddress: {
       city: addr.governorateName || addr.city || "Cairo",
       firstLine: addr.addressLine1 || "Address pending confirmation",
@@ -70,7 +33,7 @@ export async function createPrepaidShipment(info: ShippingOrderInfo): Promise<Sh
       phone: info.customerPhone,
     },
     businessReference: `ACE-${info.orderId}`,
-    notes: addr.notes || "Prepaid via InstaPay - Do not collect cash",
+    notes: addr.notes || (cod === 0 ? "Prepaid via InstaPay - Do not collect cash" : "COD Order"),
   };
 
   const res = await fetch("https://app.bosta.co/api/v2/deliveries", {
@@ -83,14 +46,16 @@ export async function createPrepaidShipment(info: ShippingOrderInfo): Promise<Sh
   });
 
   if (!res.ok) {
-    const errText = (await res.text()).slice(0, 250);
-    throw new Error(`Bosta API HTTP ${res.status}: ${errText}`);
+    throw new Error(`Bosta API HTTP ${res.status}: ${(await res.text()).slice(0, 220)}`);
   }
 
   const data = await res.json();
-  const trackingNumber = String(data?.trackingNumber || data?.data?.trackingNumber || `BOSTA-${info.orderId}`);
+  const trackingNumber = String(
+    data?.trackingNumber || data?.data?.trackingNumber || `BOSTA-${info.orderId}`
+  );
   const bostaId = String(data?._id || data?.data?._id || "");
 
+  const db = getSupabaseAdmin();
   if (db) {
     await db.from("shipments").insert({
       order_id: info.orderId,
@@ -98,7 +63,7 @@ export async function createPrepaidShipment(info: ShippingOrderInfo): Promise<Sh
       tracking_number: trackingNumber,
       provider_reference: bostaId || null,
       status: "pending",
-      cod_expected_minor: 0,
+      cod_expected_minor: Math.round(cod * 100),
       cod_settled_minor: 0,
     });
   }
@@ -106,6 +71,6 @@ export async function createPrepaidShipment(info: ShippingOrderInfo): Promise<Sh
   return {
     provider: "bosta",
     trackingNumber,
-    note: `تم إصدار بوليصة Bosta أوتوماتيك برقم تتبع: ${trackingNumber} (تحصيل: 0 ج.م).`,
+    note: `تم إصدار بوليصة Bosta أوتوماتيك برقم تتبع: ${trackingNumber} (تحصيل: ${cod} ج.م).`,
   };
 }
