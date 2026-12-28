@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runCustomerServiceAgent } from "@/lib/ai/cs-agent";
 import { analyzeCompetitorUrl, generateCampaignPack } from "@/lib/ai/marketing";
-import { callGemini, listGeminiModels, routeAI, transcribeVoice } from "@/lib/ai/router";
+import {
+  callGemini,
+  getProvidersStatusSummary,
+  listGeminiModels,
+  routeAI,
+  runModelsDiagnostic,
+  transcribeVoice,
+} from "@/lib/ai/router";
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
 import { sendMetaReply, type ChannelType } from "@/lib/meta";
 import { buildDailyDigestMessage } from "@/lib/reports/daily-digest";
@@ -216,20 +223,67 @@ export async function POST(req: NextRequest) {
   if (cmd === "/start") {
     await sendTelegramMessage(
       chatId,
-      `أهلاً بك في غرفة عمليات Ace Gear Store 🚀 (الإصدار 5.0 — ماكينة النمو)
+      `أهلاً بك في غرفة عمليات Ace Gear Store 🚀 (الإصدار 5.2 — Skills + Multi-Provider)
 
-أوامر النمو والتسويق (المرحلة 5):
-• /campaign مضرب بابولات — تجهيز سكريبت ريلز + بوست + برومبتات Nano Banana/Veo
-• /spy https://competitor.com — تحليل أسعار ونقاط ضعف منافس
-• /daily_now — تجربة التقرير الليلي الشامل الآن
+أوامر النمو والتسويق:
+• /campaign مضرب بابولات — سكريبت ريلز + بوست + برومبتات
+• /spy https://competitor.com — تحليل منافس
+• /daily_now — التقرير الليلي الشامل الآن
 
-أوامر خدمة العملاء (المرحلة 4):
-• /sim_customer نص الرسالة — تجربة وكيل المبيعات
-• /reply | /resume_ai | /reset_sim
+أوامر خدمة العملاء والـ Skills:
+• /sim_customer نص الرسالة — تجربة الوكيل البشري
+• /reply | /review_chats | /resume_ai | /reset_sim
 
-أوامر المتجر والمواقع:
+أوامر المتجر والنظام:
 • /stock | /orders | /report | /expense | /set_bank
-• /check | /sites | /db | /status`
+• /check | /sites | /test_models | /db | /status`
+    );
+    return NextResponse.json({ ok: true });
+  }
+
+  if (cmd === "/test_models") {
+    const diag = await runModelsDiagnostic();
+    await sendTelegramMessage(chatId, diag);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (cmd === "/review_chats") {
+    const db = getSupabaseAdmin();
+    if (!db) {
+      await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
+      return NextResponse.json({ ok: true });
+    }
+    const { data, error } = await db
+      .from("ops_eval_feedback")
+      .select("feedback_type, customer_message, bot_reply, human_correction, notes, created_at")
+      .order("id", { ascending: false })
+      .limit(10);
+
+    if (error) {
+      await sendTelegramMessage(chatId, `❌ خطأ قراءة الملاحظات: ${error.message}`);
+      return NextResponse.json({ ok: true });
+    }
+    const rows = (data || []) as Array<{
+      feedback_type: string;
+      customer_message: string;
+      bot_reply: string;
+      human_correction: string;
+      notes: string;
+    }>;
+    if (rows.length === 0) {
+      await sendTelegramMessage(chatId, "✅ لا توجد تعديلات أو تصعيدات مسجلة حتى الآن لدورة المعلّم والتلميذ.");
+      return NextResponse.json({ ok: true });
+    }
+    const text = rows
+      .map((r, i) => {
+        const tag = r.feedback_type === "human_edit" ? "✏️ تعديل بشري" : "🙋‍♂️ تصعيد";
+        const fix = r.human_correction ? `\n   الرد الصح: ${r.human_correction.slice(0, 160)}` : "";
+        return `${i + 1}) ${tag} (${r.notes})\n   العميل: ${r.customer_message.slice(0, 120)}${fix}`;
+      })
+      .join("\n\n");
+    await sendTelegramMessage(
+      chatId,
+      `📚 ملخص دورة المعلّم والتلميذ (انسخه لـ Antigravity لتحديث الـ Skills):\n\n${text}`
     );
     return NextResponse.json({ ok: true });
   }
@@ -307,7 +361,7 @@ export async function POST(req: NextRequest) {
       const toolsInfo = result.toolsUsed.length > 0 ? result.toolsUsed.join(", ") : "بدون أدوات";
       await sendTelegramMessage(
         chatId,
-        `🧪 محاكاة عميل:\n"${simText}"\n\n🤖 الرد المقترح (${result.provider} | أدوات: ${toolsInfo}):\n${result.reply}`,
+        `🧪 محاكاة عميل:\n"${simText}"\n\n🤖 الرد المقترح (${result.provider} | النية: ${result.intent} | أدوات: ${toolsInfo}):\n${result.reply}`,
         approvalKeyboard(taskId)
       );
     } catch (err) {
@@ -357,13 +411,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    const p = approval.payload as { channel: ChannelType; sender_id: string; customer_name: string };
+    const p = approval.payload as {
+      channel: ChannelType;
+      sender_id: string;
+      customer_name: string;
+      customer_text?: string;
+      proposed_reply?: string;
+    };
     const delivery = await sendMetaReply(p.channel, p.sender_id, customReply);
     await db.from("ops_chat_messages").insert({
       channel: p.channel,
       sender_id: p.sender_id,
       role: "assistant",
       content: customReply,
+    });
+    await db.from("ops_eval_feedback").insert({
+      channel: p.channel,
+      sender_id: p.sender_id,
+      feedback_type: "human_edit",
+      customer_message: (p.customer_text || "").slice(0, 1000),
+      bot_reply: (p.proposed_reply || "").slice(0, 1500),
+      human_correction: customReply.slice(0, 1500),
+      notes: "تعديل بشري عبر /reply",
     });
     await db
       .from("ops_pending_approvals")
@@ -603,8 +672,6 @@ export async function POST(req: NextRequest) {
   }
 
   if (cmd === "/status") {
-    const gemini = process.env.GEMINI_API_KEY ? "✅" : "❌";
-    const groq = process.env.GROQ_API_KEY ? "✅" : "❌";
     const db = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? "✅ متصل" : "❌";
     const bank = process.env.BANK_WEBHOOK_HMAC_SECRET ? "✅ مفعّل" : "❌";
     const shipMode = process.env.SHIPPING_PROVIDER || "auto";
@@ -614,13 +681,12 @@ export async function POST(req: NextRequest) {
 
     await sendTelegramMessage(
       chatId,
-      `📊 حالة غرفة العمليات (V5.0 — Growth OS):
+      `📊 حالة غرفة العمليات (V5.2 — Skills + Multi-Provider):
 • Ace Gear DB: ${db}
 • أمان InstaPay: ${bank}
 • الشحن: ${ship}
 • خدمة العملاء: ${meta} | الوضع: ${csMode}
-• النمو والتسويق: ✅ (/campaign | /spy | /daily_now)
-• النماذج: Gemini ${gemini} | Groq ${groq}`
+• المزوّدين: ${getProvidersStatusSummary()}`
     );
     return NextResponse.json({ ok: true });
   }
@@ -632,7 +698,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const ai = await routeAI(
-      "tier2",
+      "chat_complex",
       "أنت المايسترو التنفيذي لنظام AI Commerce OS الخاص بمتجر Ace Gear Store. ممنوع تأليف أي أرقام مبيعات أو مخزون. وجّه المستخدم للأوامر (/stock، /orders، /report، /campaign، /spy، /sim_customer). رد بلهجة مصرية مهذبة ومختصرة بدون رموز ماركداون.",
       userText
     );
