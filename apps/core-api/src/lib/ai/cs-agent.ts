@@ -4,6 +4,7 @@ import { CS_GEMINI_TOOLS, CS_OPENAI_TOOLS, executeCsTool } from "./cs-tools";
 import { callOpenAICompat, getModelConfig, getProviderKey, type ProviderId } from "./providers";
 import { routeAI } from "./router";
 import { buildSystemPromptForIntent, SKILL_SUMMARIZATION_MEMORY, type CustomerIntent } from "./skills";
+import { logAiUsage } from "./usage";
 
 export interface AgentResult {
   reply: string;
@@ -37,7 +38,7 @@ function quickHeuristicClassify(text: string): ClassificationResult {
   if (/(عايز أطلب|أكد الطلب|اسمي|رقمي|العنوان|شارع|هدفع)/i.test(t)) {
     return { intent: "order", frustrated: false };
   }
-  if (/(مضرب|بادل|تنس|حذاء|جزمة|مقاس|بابولات|ويلسون|أديداس|نوكس|سعر|بكام|كام|مستعمل|كسر زيرو)/i.test(t)) {
+  if (/(مضرب|بادل|تنس|حذاء|جزمة|مقاس|بابولات|ويلسون|أديداس|نوكس|سعر|بكام|كام|مستعمل|كسر زيرو|عندكم إيه|عندكم ايه)/i.test(t)) {
     return { intent: "catalog", frustrated: false };
   }
   return { intent: "general", frustrated: false };
@@ -90,18 +91,42 @@ async function runOpenAIToolLoop(params: {
 
   const toolsUsed: string[] = [];
   let escalated = false;
+  let forcedSearchDone = false;
 
   for (let round = 0; round < 3; round++) {
     const res = await callOpenAICompat({
       provider: params.provider,
       model: params.model,
+      role: "cs_agent",
       messages,
       tools: CS_OPENAI_TOOLS as unknown as Array<Record<string, unknown>>,
       temperature: 0.3,
-      timeoutMs: params.timeoutMs ?? 12000,
+      timeoutMs: params.timeoutMs ?? 13000,
     });
 
     if (res.toolCalls.length === 0) {
+      // حارس الدقة: لو سؤال عن الكتالوج والموديل نسي يستدعي search_products، نجلب الكتالوج الحقيقي فوراً ونخليه يرد بدقة
+      if (params.intent === "catalog" && !toolsUsed.includes("search_products") && !forcedSearchDone) {
+        forcedSearchDone = true;
+        toolsUsed.push("search_products");
+        const realCatalog = await executeCsTool(
+          "search_products",
+          { query: params.userMessage },
+          {
+            channel: params.channel,
+            senderId: params.senderId,
+            customerName: params.customerName,
+            customerMessage: params.userMessage,
+            evalMode: params.evalMode,
+          }
+        );
+        messages.push({
+          role: "user",
+          content: `تنبيه داخلي إلزامي: هذه بيانات المخزون والمواصفات الحقيقية الآن من قاعدة البيانات (search_products):\n${JSON.stringify(realCatalog)}\nرد الآن على سؤال العميل الأصلي بأسلوب مصري بشري ودقيق باستخدام الأسماء والأسعار والمواصفات الحقيقية الموجودة في هذه البيانات فقط (بدون ذكر أن هناك تنبيه داخلي).`,
+        });
+        continue;
+      }
+
       if (!res.text) throw new Error(`Empty reply from ${params.provider}:${params.model}`);
       return {
         reply: res.text,
@@ -171,8 +196,10 @@ async function runGeminiToolLoop(params: {
 
   const toolsUsed: string[] = [];
   let escalated = false;
+  let forcedSearchDone = false;
 
   for (let round = 0; round < 3; round++) {
+    const started = Date.now();
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -182,14 +209,33 @@ async function runGeminiToolLoop(params: {
         tools: CS_GEMINI_TOOLS,
         generationConfig: { temperature: 0.3 },
       }),
-      signal: AbortSignal.timeout(params.timeoutMs ?? 15000),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 14000),
     });
 
     if (!res.ok) {
+      void logAiUsage({
+        provider: "gemini",
+        model: params.model,
+        role: "cs_agent",
+        latencyMs: Date.now() - started,
+        ok: false,
+      });
       throw new Error(`Gemini (${params.model}) HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`);
     }
 
     const data = await res.json();
+    const meta = data.usageMetadata || {};
+    void logAiUsage({
+      provider: "gemini",
+      model: params.model,
+      role: "cs_agent",
+      promptTokens: Number(meta.promptTokenCount || 0),
+      completionTokens: Number(meta.candidatesTokenCount || 0),
+      totalTokens: Number(meta.totalTokenCount || 0),
+      latencyMs: Date.now() - started,
+      ok: true,
+    });
+
     const parts = (data.candidates?.[0]?.content?.parts || []) as Array<{
       text?: string;
       functionCall?: { name: string; args?: Record<string, unknown> };
@@ -197,6 +243,31 @@ async function runGeminiToolLoop(params: {
 
     const calls = parts.filter((p) => p.functionCall);
     if (calls.length === 0) {
+      if (params.intent === "catalog" && !toolsUsed.includes("search_products") && !forcedSearchDone) {
+        forcedSearchDone = true;
+        toolsUsed.push("search_products");
+        const realCatalog = await executeCsTool(
+          "search_products",
+          { query: params.userMessage },
+          {
+            channel: params.channel,
+            senderId: params.senderId,
+            customerName: params.customerName,
+            customerMessage: params.userMessage,
+            evalMode: params.evalMode,
+          }
+        );
+        contents.push({
+          role: "user",
+          parts: [
+            {
+              text: `تنبيه داخلي إلزامي: هذه بيانات المخزون والمواصفات الحقيقية الآن من قاعدة البيانات (search_products):\n${JSON.stringify(realCatalog)}\nرد الآن على سؤال العميل الأصلي بأسلوب مصري بشري ودقيق باستخدام الأسماء والأسعار والمواصفات الحقيقية الموجودة في هذه البيانات فقط.`,
+            },
+          ],
+        });
+        continue;
+      }
+
       const text = parts.map((p) => p.text || "").join("\n").trim();
       if (!text) throw new Error(`Empty reply from ${params.model}`);
       return {
@@ -327,47 +398,24 @@ export async function runCustomerServiceAgent(params: {
     intent: cls.intent,
   };
 
-  // ترتيب سريع ومضمون: NVIDIA السريع -> Gemini 3.5 Flash-Lite -> Groq gpt-oss-120b -> Gemini 3.5 Flash
-  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = [
-    {
-      provider: "nvidia",
-      run: () =>
-        runOpenAIToolLoop({
-          ...baseArgs,
-          provider: "nvidia",
-          model: cfg.nvidiaFast,
-          timeoutMs: 9000,
-        }),
-    },
-    {
-      provider: "gemini",
-      run: () =>
-        runGeminiToolLoop({
-          ...baseArgs,
-          model: cfg.geminiFast,
-          timeoutMs: 14000,
-        }),
-    },
-    {
-      provider: "groq",
-      run: () =>
-        runOpenAIToolLoop({
-          ...baseArgs,
-          provider: "groq",
-          model: cfg.groqFast,
-          timeoutMs: 12000,
-        }),
-    },
-    {
-      provider: "gemini",
-      run: () =>
-        runGeminiToolLoop({
-          ...baseArgs,
-          model: cfg.geminiSmart,
-          timeoutMs: 20000,
-        }),
-    },
-  ];
+  const isComplex = cls.intent === "complaint" || cls.intent === "sales_haggle" || cls.frustrated;
+
+  // التشكيلة الحقيقية المثبتة:
+  // العادي: Groq Qwen 3.8 27B -> NVIDIA Qwen 4 35B -> NVIDIA Super VL 120B -> Google Flash-Lite
+  // الشكاوى/الإقناع: NVIDIA Qwen 4 35B -> Groq GPT-OSS 120B -> NVIDIA Super VL 120B -> Google Flash-Lite
+  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = isComplex
+    ? [
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 13000 }) },
+        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 11000 }) },
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 13000 }) },
+        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 13000 }) },
+      ]
+    : [
+        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 11000 }) },
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 13000 }) },
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 13000 }) },
+        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 13000 }) },
+      ];
 
   const runnable = candidates.filter((c) => Boolean(getProviderKey(c.provider)));
   const errors: string[] = [];

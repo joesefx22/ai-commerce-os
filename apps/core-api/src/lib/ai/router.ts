@@ -6,6 +6,7 @@ import {
   listOpenAICompatModels,
   type ProviderId,
 } from "./providers";
+import { logAiUsage } from "./usage";
 
 export type ModelTier = "tier1" | "tier2" | "tier3";
 export type ModelRole =
@@ -34,13 +35,12 @@ interface GeminiModelItem {
 }
 
 export async function callGemini(model: string, system: string, user: string): Promise<string> {
-  return callGoogleAI({ model, system, user, timeoutMs: 14000 });
+  return callGoogleAI({ model, role: "diagnostic", system, user, timeoutMs: 14000 });
 }
 
 export async function listGeminiModels(): Promise<string[]> {
   const apiKey = getProviderKey("gemini");
   if (!apiKey) return [];
-
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
@@ -49,7 +49,6 @@ export async function listGeminiModels(): Promise<string[]> {
     if (!res.ok) return [];
     const data = await res.json();
     const items: GeminiModelItem[] = Array.isArray(data.models) ? data.models : [];
-
     return items
       .filter((m) => m.supportedGenerationMethods?.includes("generateContent") && m.name)
       .map((m) => String(m.name).replace(/^models\//, ""))
@@ -62,9 +61,10 @@ export async function listGeminiModels(): Promise<string[]> {
 function makeOpenAIStep(
   provider: Exclude<ProviderId, "gemini">,
   model: string,
+  role: string,
   system: string,
   user: string,
-  timeoutMs = 12000,
+  timeoutMs = 14000,
   temperature = 0.3
 ): RouteStep {
   return {
@@ -74,6 +74,7 @@ function makeOpenAIStep(
       const res = await callOpenAICompat({
         provider,
         model,
+        role,
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },
@@ -89,6 +90,7 @@ function makeOpenAIStep(
 
 function makeGoogleStep(
   model: string,
+  role: string,
   system: string,
   user: string,
   timeoutMs = 14000,
@@ -97,7 +99,7 @@ function makeGoogleStep(
   return {
     name: `google:${model}`,
     provider: "gemini",
-    fn: () => callGoogleAI({ model, system, user, timeoutMs, temperature }),
+    fn: () => callGoogleAI({ model, role, system, user, timeoutMs, temperature }),
   };
 }
 
@@ -112,7 +114,7 @@ export async function routeAI(
   role: ModelRole,
   system: string,
   user: string,
-  options?: { allowNonPrivateFallback?: boolean; timeoutMs?: number }
+  options?: { timeoutMs?: number }
 ): Promise<AIResult> {
   const cfg = getModelConfig();
   const safeUser = user.length > 10000 ? user.slice(0, 10000) + "\n...[تم اختصار النص]" : user;
@@ -121,42 +123,40 @@ export async function routeAI(
 
   const plans: Record<Exclude<ModelRole, ModelTier>, RouteStep[]> = {
     classify: [
-      makeGoogleStep(cfg.gemmaClassifier, system, safeUser, 6000, 0.05),
-      makeOpenAIStep("nvidia", cfg.nvidiaFast, system, safeUser, 7000, 0.05),
-      makeGoogleStep(cfg.geminiFast, system, safeUser, 8000, 0.05),
-      makeOpenAIStep("groq", cfg.groqFast, system, safeUser, 8000, 0.05),
+      makeOpenAIStep("nvidia", cfg.nvidiaClassifier, "classify", system, safeUser, 6000, 0.05),
+      makeOpenAIStep("groq", cfg.groqFast, "classify", system, safeUser, 6000, 0.05),
+      makeGoogleStep(cfg.geminiFast, "classify", system, safeUser, 7000, 0.05),
     ],
     chat_primary: [
-      makeOpenAIStep("nvidia", cfg.nvidiaFast, system, safeUser, 10000, 0.3),
-      makeGoogleStep(cfg.geminiFast, system, safeUser, t, 0.3),
-      makeOpenAIStep("groq", cfg.groqFast, system, safeUser, 12000, 0.3),
-      makeGoogleStep(cfg.geminiSmart, system, safeUser, 20000, 0.3),
+      makeOpenAIStep("groq", cfg.groqPrimary, "chat_primary", system, safeUser, t, 0.3),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "chat_primary", system, safeUser, t, 0.3),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "chat_primary", system, safeUser, t, 0.3),
+      makeGoogleStep(cfg.geminiFast, "chat_primary", system, safeUser, t, 0.3),
     ],
     chat_complex: [
-      makeOpenAIStep("nvidia", cfg.nvidiaDeepseek, system, safeUser, 12000, 0.35),
-      makeGoogleStep(cfg.geminiFast, system, safeUser, t, 0.35),
-      makeGoogleStep(cfg.geminiSmart, system, safeUser, 20000, 0.35),
-      makeOpenAIStep("groq", cfg.groqSmart, system, safeUser, 12000, 0.35),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "chat_complex", system, safeUser, t, 0.35),
+      makeOpenAIStep("groq", cfg.groqSmart, "chat_complex", system, safeUser, t, 0.35),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "chat_complex", system, safeUser, t, 0.35),
+      makeGoogleStep(cfg.geminiFast, "chat_complex", system, safeUser, t, 0.35),
     ],
     agent_tools: [
-      makeOpenAIStep("nvidia", cfg.nvidiaFast, system, safeUser, 10000, 0.2),
-      makeGoogleStep(cfg.geminiFast, system, safeUser, t, 0.2),
-      makeOpenAIStep("groq", cfg.groqFast, system, safeUser, 12000, 0.2),
+      makeOpenAIStep("groq", cfg.groqPrimary, "agent_tools", system, safeUser, t, 0.2),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "agent_tools", system, safeUser, t, 0.2),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "agent_tools", system, safeUser, t, 0.2),
+      makeGoogleStep(cfg.geminiFast, "agent_tools", system, safeUser, t, 0.2),
     ],
     marketing: [
-      makeOpenAIStep("nvidia", cfg.nvidiaDeepseek, system, safeUser, 16000, 0.5),
-      makeGoogleStep(cfg.geminiSmart, system, safeUser, 20000, 0.5),
-      makeGoogleStep(cfg.geminiFast, system, safeUser, 15000, 0.5),
-      makeOpenAIStep("mistral", cfg.mistralFallback, system, safeUser, 15000, 0.5),
-      makeOpenAIStep("groq", cfg.groqSmart, system, safeUser, 12000, 0.5),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "marketing", system, safeUser, Math.max(t, 18000), 0.5),
+      makeOpenAIStep("groq", cfg.groqSmart, "marketing", system, safeUser, Math.max(t, 15000), 0.5),
+      makeOpenAIStep("groq", cfg.groqPrimary, "marketing", system, safeUser, Math.max(t, 15000), 0.5),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "marketing", system, safeUser, Math.max(t, 18000), 0.5),
+      makeGoogleStep(cfg.geminiFast, "marketing", system, safeUser, 15000, 0.5),
     ],
     heavy_analysis: [
-      makeOpenAIStep("nvidia", cfg.nvidiaUltra, system, safeUser, Math.max(t, 35000), 0.25),
-      makeOpenAIStep("nvidia", cfg.nvidiaDeepseek, system, safeUser, 20000, 0.25),
-      makeGoogleStep(cfg.geminiPro, system, safeUser, 20000, 0.25),
-      ...(options?.allowNonPrivateFallback !== false
-        ? [makeOpenAIStep("mistral", cfg.mistralFallback, system, safeUser, 15000, 0.25)]
-        : []),
+      makeOpenAIStep("nvidia", cfg.nvidiaUltra, "heavy_analysis", system, safeUser, Math.max(t, 35000), 0.25),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "heavy_analysis", system, safeUser, 20000, 0.25),
+      makeOpenAIStep("groq", cfg.groqSmart, "heavy_analysis", system, safeUser, 18000, 0.25),
+      makeGoogleStep(cfg.geminiPro, "heavy_analysis", system, safeUser, 20000, 0.25),
     ],
   };
 
@@ -183,6 +183,7 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
   const geminiKey = getProviderKey("gemini");
 
   if (geminiKey) {
+    const started = Date.now();
     try {
       const base64Audio = Buffer.from(audioBuffer).toString("base64");
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${cfg.geminiVoice}:generateContent?key=${geminiKey}`;
@@ -194,15 +195,8 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
             {
               role: "user",
               parts: [
-                {
-                  text: "فرّغ هذه الرسالة الصوتية بالعامية المصرية بدقة تامة كما قيلت بدون إضافة أي تعليق أو شرح.",
-                },
-                {
-                  inlineData: {
-                    mimeType: "audio/ogg",
-                    data: base64Audio,
-                  },
-                },
+                { text: "فرّغ هذه الرسالة الصوتية بالعامية المصرية بدقة تامة كما قيلت بدون إضافة أي تعليق." },
+                { inlineData: { mimeType: "audio/ogg", data: base64Audio } },
               ],
             },
           ],
@@ -214,6 +208,13 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
       if (res.ok) {
         const data = await res.json();
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+        void logAiUsage({
+          provider: "gemini",
+          model: cfg.geminiVoice,
+          role: "voice",
+          latencyMs: Date.now() - started,
+          ok: Boolean(text),
+        });
         if (text) return text;
       }
     } catch {
@@ -224,9 +225,10 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
   const groqKey = getProviderKey("groq");
   if (!groqKey) throw new Error("Missing both GEMINI_API_KEY and GROQ_API_KEY for voice transcription");
 
+  const started = Date.now();
   const form = new FormData();
   form.append("file", new Blob([audioBuffer], { type: "audio/ogg" }), "voice.ogg");
-  form.append("model", "whisper-large-v3-turbo");
+  form.append("model", cfg.groqWhisper);
   form.append("language", "ar");
 
   const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
@@ -238,12 +240,19 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
 
   if (!res.ok) throw new Error(`Whisper HTTP ${res.status}: ${await res.text()}`);
   const data = await res.json();
+  void logAiUsage({
+    provider: "groq",
+    model: cfg.groqWhisper,
+    role: "voice",
+    latencyMs: Date.now() - started,
+    ok: true,
+  });
   return data.text?.trim() || "";
 }
 
 export function getProvidersStatusSummary(): string {
   const flag = (p: ProviderId) => (getProviderKey(p) ? "✅" : "⏳");
-  return `NIM ${flag("nvidia")} | Google ${flag("gemini")} | Groq ${flag("groq")} | Mistral ${flag("mistral")}`;
+  return `Groq ${flag("groq")} | NIM ${flag("nvidia")} | Google ${flag("gemini")}`;
 }
 
 export async function runModelsDiagnostic(): Promise<string> {
@@ -256,20 +265,22 @@ export async function runModelsDiagnostic(): Promise<string> {
     model: string
   ) => {
     if (!getProviderKey(provider)) {
-      lines.push(`⏳ ${label}: مفتاح ${provider.toUpperCase()}_API_KEY غير مضاف`);
+      lines.push(`⏳ ${label}: مفتاح غير مضاف`);
       return;
     }
     const started = Date.now();
     try {
+      // استخدام maxTokens=400 عشان موديلات التفكير تخلص تفكيرها وتطبع الكلمة الفعلية
       const res = await callOpenAICompat({
         provider,
         model,
-        messages: [{ role: "user", content: "اكتب كلمة واحدة فقط: شغال" }],
+        role: "diagnostic",
+        messages: [{ role: "user", content: "اكتب كلمة واحدة فقط بدون شرح: شغال" }],
         temperature: 0,
-        maxTokens: 20,
-        timeoutMs: 12000,
+        maxTokens: 400,
+        timeoutMs: 14000,
       });
-      lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${res.text.slice(0, 35)}`);
+      lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${res.text.slice(0, 30) || "(رد فارغ)"}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message.slice(0, 110) : String(err);
       lines.push(`❌ ${label} (${model}): ${msg}`);
@@ -278,19 +289,20 @@ export async function runModelsDiagnostic(): Promise<string> {
 
   const testGoogle = async (label: string, model: string) => {
     if (!getProviderKey("gemini")) {
-      lines.push(`⏳ ${label}: مفتاح GEMINI_API_KEY غير مضاف`);
+      lines.push(`⏳ ${label}: مفتاح غير مضاف`);
       return;
     }
     const started = Date.now();
     try {
       const text = await callGoogleAI({
         model,
+        role: "diagnostic",
         system: "رد بكلمة واحدة فقط.",
         user: "اكتب كلمة: شغال",
         temperature: 0,
         timeoutMs: 12000,
       });
-      lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${text.slice(0, 35)}`);
+      lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${text.slice(0, 30)}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message.slice(0, 110) : String(err);
       lines.push(`❌ ${label} (${model}): ${msg}`);
@@ -298,13 +310,12 @@ export async function runModelsDiagnostic(): Promise<string> {
   };
 
   await Promise.all([
-    testOpenAI("NVIDIA Fast", "nvidia", cfg.nvidiaFast),
-    testOpenAI("NVIDIA Agent VL", "nvidia", cfg.nvidiaAgent),
-    testGoogle("Google Gemma 4", cfg.gemmaClassifier),
-    testGoogle("Google Flash-Lite", cfg.geminiFast),
-    testGoogle("Google Flash", cfg.geminiSmart),
-    testOpenAI("Groq", "groq", cfg.groqFast),
-    testOpenAI("Mistral", "mistral", cfg.mistralFallback),
+    testOpenAI("Groq Qwen 3.8", "groq", cfg.groqPrimary),
+    testOpenAI("Groq GPT-OSS 120B", "groq", cfg.groqSmart),
+    testOpenAI("NVIDIA Qwen 4", "nvidia", cfg.nvidiaQwen),
+    testOpenAI("NVIDIA Agent VL 120B", "nvidia", cfg.nvidiaAgent),
+    testOpenAI("NVIDIA Bolt Classifier", "nvidia", cfg.nvidiaClassifier),
+    testGoogle("Google Flash-Lite (Voice)", cfg.geminiVoice),
   ]);
 
   const [nimList, groqList] = await Promise.all([
@@ -313,14 +324,8 @@ export async function runModelsDiagnostic(): Promise<string> {
   ]);
 
   let extra = "";
-  if (nimList.length > 0) {
-    const filtered = nimList.filter((m) => /(deepseek|nemotron|qwen)/i.test(m));
-    const show = (filtered.length > 0 ? filtered : nimList).slice(0, 14);
-    extra += `\n\n📋 موديلات NVIDIA NIM المتاحة الآن:\n• ${show.join("\n• ")}`;
-  }
-  if (groqList.length > 0) {
-    extra += `\n\n📋 موديلات Groq المتاحة الآن:\n• ${groqList.slice(0, 10).join("\n• ")}`;
-  }
+  if (nimList.length > 0) extra += `\n\n📋 NVIDIA NIM (${nimList.length} موديل متاح)`;
+  if (groqList.length > 0) extra += `\n📋 Groq (${groqList.length} موديل متاح)`;
 
-  return `🔬 فحص جميع مزوّدي وموديلات 7oksha:\n\n${lines.join("\n")}${extra}`;
+  return `🔬 فحص التشكيلة النهائية لـ 7oksha:\n\n${lines.join("\n")}${extra}\n\nابعت /usage عشان تشوف تفاصيل الحدود ونسبة استهلاكك!`;
 }
