@@ -24,3 +24,7 @@ studio/**/previews/
 studio/**/media/*.mp4
 studio/**/media/*.mov
 studio/**/generated/*.mp4
+# Local installed agent skills (kept local for IDE/Antigravity, not pushed to Git)
+.agents/
+.claude/
+skills-lock.json
