@@ -1,4 +1,5 @@
 import { after, NextRequest, NextResponse } from "next/server";
+import { handleOpsAndSocialTelegramUpdate, shouldHandleOpsOrSocialUpdate } from "@/lib/social/telegram-ops-handler";
 import { runCustomerServiceAgent } from "@/lib/ai/cs-agent";
 import { analyzeCompetitorUrl, generateCampaignPack } from "@/lib/ai/marketing";
 import {
@@ -68,6 +69,15 @@ export async function POST(req: NextRequest) {
 
   const update = await req.json();
   const adminId = String(process.env.ADMIN_CHAT_ID || "");
+
+  if (shouldHandleOpsOrSocialUpdate(update, adminId)) {
+    const cid = String(update.message?.chat?.id || update.callback_query?.message?.chat?.id || "");
+    if (cid && update.message) await sendTypingIndicator(cid);
+    after(async () => {
+      await handleOpsAndSocialTelegramUpdate(update);
+    });
+    return NextResponse.json({ ok: true });
+  }
 
   if (update.callback_query) {
     const cb = update.callback_query;
@@ -249,7 +259,14 @@ export async function POST(req: NextRequest) {
 
 أوامر المتجر والمواقع:
 • /stock | /orders | /report | /expense | /set_bank
-• /check | /sites | /db | /status`
+• /check | /sites | /db | /status | /models
+
+أوامر السوشيال ميديا والاستوديو:
+• /carousel موضوع — تصميم كاروسيل 5 سلايدات بالذكاء الاصطناعي
+• /card العنوان | السعر | الشارة — بوست صورة بهوية البراند
+• /post نص (أو ابعت صورة/فيديو مباشرة) — رفع على Cloudinary وجدولة
+• /social_queue — طابور البوستات وتحليل الكومنتات
+• /make_reel — تشغيل رندر استوديو الفيديو V3.5`
     );
     return NextResponse.json({ ok: true });
   }

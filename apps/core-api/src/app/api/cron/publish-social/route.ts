@@ -14,7 +14,7 @@ function isAuthorized(req: NextRequest): boolean {
 
 async function notifyTelegram(chatId: string | null | undefined, text: string) {
   const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const target = (chatId || process.env.TELEGRAM_ADMIN_CHAT_ID || process.env.TELEGRAM_CHAT_ID || "").trim();
+  const target = (chatId || process.env.ADMIN_CHAT_ID || process.env.TELEGRAM_ADMIN_CHAT_ID || process.env.TELEGRAM_CHAT_ID || "").trim();
   if (!token || !target) return;
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",

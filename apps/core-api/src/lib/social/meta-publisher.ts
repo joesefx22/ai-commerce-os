@@ -38,7 +38,7 @@ function getMetaEnv() {
   return {
     pageId: (process.env.META_PAGE_ID || "").trim(),
     igAccountId: (process.env.META_IG_ACCOUNT_ID || "").trim(),
-    pageAccessToken: (process.env.META_PAGE_ACCESS_TOKEN || "").trim(),
+    pageAccessToken: (process.env.META_PAGE_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || "").trim(),
   };
 }
 
