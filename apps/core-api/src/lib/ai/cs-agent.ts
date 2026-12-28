@@ -45,7 +45,6 @@ function quickHeuristicClassify(text: string): ClassificationResult {
 
 async function classifyIntent(message: string): Promise<ClassificationResult> {
   const heuristic = quickHeuristicClassify(message);
-  // لو التصنيف واضح من الكلمات المفتاحية (أو في وضع ضغط)، نوفر وقت المكالمة الإضافية
   if (heuristic.intent !== "general") return heuristic;
 
   try {
@@ -81,6 +80,7 @@ async function runOpenAIToolLoop(params: {
   customerName?: string;
   evalMode?: boolean;
   intent: CustomerIntent;
+  timeoutMs?: number;
 }): Promise<AgentResult> {
   const messages: Array<Record<string, unknown>> = [
     { role: "system", content: params.systemPrompt },
@@ -98,7 +98,7 @@ async function runOpenAIToolLoop(params: {
       messages,
       tools: CS_OPENAI_TOOLS as unknown as Array<Record<string, unknown>>,
       temperature: 0.3,
-      timeoutMs: 11000,
+      timeoutMs: params.timeoutMs ?? 12000,
     });
 
     if (res.toolCalls.length === 0) {
@@ -154,6 +154,7 @@ async function runGeminiToolLoop(params: {
   customerName?: string;
   evalMode?: boolean;
   intent: CustomerIntent;
+  timeoutMs?: number;
 }): Promise<AgentResult> {
   const apiKey = getProviderKey("gemini");
   if (!apiKey) throw new Error("Missing GEMINI_API_KEY");
@@ -181,7 +182,7 @@ async function runGeminiToolLoop(params: {
         tools: CS_GEMINI_TOOLS,
         generationConfig: { temperature: 0.3 },
       }),
-      signal: AbortSignal.timeout(11000),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 15000),
     });
 
     if (!res.ok) {
@@ -257,7 +258,7 @@ async function updateCustomerMemory(senderId: string, history: HistoryRow[], lat
       });
     }
   } catch {
-    // تحديث الذاكرة لا يجب أن يعطّل الرد الأساسي
+    // لا يعطّل الرد الأساسي
   }
 }
 
@@ -315,156 +316,58 @@ export async function runCustomerServiceAgent(params: {
   });
 
   const cfg = getModelConfig();
-  const isComplex = cls.intent === "complaint" || cls.intent === "sales_haggle" || cls.frustrated;
+  const baseArgs = {
+    systemPrompt,
+    history,
+    userMessage: params.messageText,
+    channel: params.channel,
+    senderId: params.senderId,
+    customerName: params.customerName,
+    evalMode: params.evalMode,
+    intent: cls.intent,
+  };
 
-  // ترتيب المزوّدين: NVIDIA NIM أولاً (مع تخطي أي مزود بدون API key تلقائياً) ثم Google Gemini ثم Groq
-  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = isComplex
-    ? [
-        {
+  // ترتيب سريع ومضمون: NVIDIA السريع -> Gemini 3.5 Flash-Lite -> Groq gpt-oss-120b -> Gemini 3.5 Flash
+  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = [
+    {
+      provider: "nvidia",
+      run: () =>
+        runOpenAIToolLoop({
+          ...baseArgs,
           provider: "nvidia",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "nvidia",
-              model: cfg.nvidiaDeepseek,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
-          provider: "nvidia",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "nvidia",
-              model: cfg.nvidiaAgent,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
-          provider: "gemini",
-          run: () =>
-            runGeminiToolLoop({
-              model: cfg.geminiFast,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
+          model: cfg.nvidiaFast,
+          timeoutMs: 9000,
+        }),
+    },
+    {
+      provider: "gemini",
+      run: () =>
+        runGeminiToolLoop({
+          ...baseArgs,
+          model: cfg.geminiFast,
+          timeoutMs: 14000,
+        }),
+    },
+    {
+      provider: "groq",
+      run: () =>
+        runOpenAIToolLoop({
+          ...baseArgs,
           provider: "groq",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "groq",
-              model: cfg.groqFast,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-      ]
-    : [
-        {
-          provider: "cerebras",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "cerebras",
-              model: cfg.cerebrasPrimary,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
-          provider: "nvidia",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "nvidia",
-              model: cfg.nvidiaAgent,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
-          provider: "nvidia",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "nvidia",
-              model: cfg.nvidiaDeepseek,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
-          provider: "gemini",
-          run: () =>
-            runGeminiToolLoop({
-              model: cfg.geminiFast,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-        {
-          provider: "groq",
-          run: () =>
-            runOpenAIToolLoop({
-              provider: "groq",
-              model: cfg.groqFast,
-              systemPrompt,
-              history,
-              userMessage: params.messageText,
-              channel: params.channel,
-              senderId: params.senderId,
-              customerName: params.customerName,
-              evalMode: params.evalMode,
-              intent: cls.intent,
-            }),
-        },
-      ];
+          model: cfg.groqFast,
+          timeoutMs: 12000,
+        }),
+    },
+    {
+      provider: "gemini",
+      run: () =>
+        runGeminiToolLoop({
+          ...baseArgs,
+          model: cfg.geminiSmart,
+          timeoutMs: 20000,
+        }),
+    },
+  ];
 
   const runnable = candidates.filter((c) => Boolean(getProviderKey(c.provider)));
   const errors: string[] = [];

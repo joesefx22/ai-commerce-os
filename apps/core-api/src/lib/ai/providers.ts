@@ -31,27 +31,28 @@ export const PROVIDER_ENDPOINTS = {
 
 export function getModelConfig() {
   return {
-    // Cerebras (80% daily ops + smart fallback)
+    // Cerebras (مؤجّل لحين وجود API Key)
     cerebrasPrimary: process.env.CEREBRAS_PRIMARY_MODEL?.trim() || "qwen-3.8-27b",
     cerebrasSmart: process.env.CEREBRAS_SMART_MODEL?.trim() || "gpt-oss-120b",
 
-    // NVIDIA NIM (escalation, tools/vision, fast routing, async heavy analysis)
-    nvidiaDeepseek: process.env.NVIDIA_DEEPSEEK_MODEL?.trim() || "deepseek-ai/deepseek-v4.1-flash",
-    nvidiaAgent: process.env.NVIDIA_AGENT_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    // NVIDIA NIM (استبدال deepseek-v4.1-flash المنتهي بـ lightning السريع مؤقتاً لحين فحص /test_models)
     nvidiaFast: process.env.NVIDIA_FAST_MODEL?.trim() || "nvidia/nemotron-3.5-lightning-30b-a3b",
+    nvidiaDeepseek: process.env.NVIDIA_DEEPSEEK_MODEL?.trim() || "nvidia/nemotron-3.5-lightning-30b-a3b",
+    nvidiaAgent: process.env.NVIDIA_AGENT_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
     nvidiaUltra: process.env.NVIDIA_ULTRA_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b",
 
-    // Google AI Studio (classifier, native voice, fast & pro fallbacks)
+    // Google AI Studio (الموديلات المؤكد عملها على مفتاحك)
     gemmaClassifier: process.env.GEMMA_CLASSIFIER_MODEL?.trim() || "gemma-4-31b-it",
     geminiVoice: process.env.GEMINI_VOICE_MODEL?.trim() || "gemini-3.5-flash-lite",
-    geminiFast: process.env.GEMINI_FAST_MODEL?.trim() || "gemini-2.5-flash",
+    geminiFast: process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite",
+    geminiSmart: process.env.GEMINI_SMART_MODEL?.trim() || "gemini-3.5-flash",
     geminiPro: process.env.GEMINI_PRO_MODEL?.trim() || "gemini-pro-latest",
 
-    // Groq fallback
-    groqFast: process.env.GROQ_FAST_MODEL?.trim() || "llama-3.3-70b-versatile",
+    // Groq (الموديل المؤكد عمله على مفتاحك)
+    groqFast: process.env.GROQ_FAST_MODEL?.trim() || "openai/gpt-oss-120b",
     groqSmart: process.env.GROQ_SMART_MODEL?.trim() || "openai/gpt-oss-120b",
 
-    // Mistral (non-PII emergency fallback only)
+    // Mistral (خط دفاع أخير بدون بيانات عملاء)
     mistralFallback: process.env.MISTRAL_FALLBACK_MODEL?.trim() || "mistral-small-latest",
   };
 }
@@ -137,7 +138,6 @@ export async function callGoogleAI(params: {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent?key=${apiKey}`;
   const isGemma = params.model.toLowerCase().startsWith("gemma-");
 
-  // موديلات Gemma على AI Studio أحياناً ترفض systemInstruction، فندمج التعليمات بأمان داخل أول رسالة
   const payload: Record<string, unknown> = isGemma
     ? {
         contents: [
@@ -158,7 +158,7 @@ export async function callGoogleAI(params: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(params.timeoutMs ?? 12000),
+    signal: AbortSignal.timeout(params.timeoutMs ?? 14000),
   });
 
   if (!res.ok) {
