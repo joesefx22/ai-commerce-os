@@ -40,11 +40,25 @@ const VALID_PILLARS: ContentPillar[] = [
   "behind_the_scenes",
 ];
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`AI timeout after ${ms}ms`)), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const cleaned = raw
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
+  const fenceStart = new RegExp("^\\x60{3}(?:json)?\\s*", "i");
+  const fenceEnd = new RegExp("\\s*\\x60{3}$", "i");
+  const cleaned = raw.replace(fenceStart, "").replace(fenceEnd, "").trim();
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
   if (start === -1 || end === -1 || end <= start) return null;
@@ -92,7 +106,7 @@ export async function generateSmartSocialPost(input: {
 }`;
 
   try {
-    const ai = await routeAI("chat_complex", SKILL_SOCIAL_STRATEGIST, userPrompt);
+    const ai = await withTimeout(routeAI("chat_complex", SKILL_SOCIAL_STRATEGIST, userPrompt), 22000);
     const parsed = extractJsonObject(ai.text);
     const caption = String(parsed?.caption || "").trim();
     const pillarRaw = String(parsed?.content_pillar || "product_spotlight") as ContentPillar;
@@ -149,7 +163,7 @@ export async function generateSmartCarousel(input: {
 }`;
 
   try {
-    const ai = await routeAI("chat_complex", SKILL_SOCIAL_STRATEGIST, userPrompt);
+    const ai = await withTimeout(routeAI("chat_complex", SKILL_SOCIAL_STRATEGIST, userPrompt), 22000);
     const parsed = extractJsonObject(ai.text);
     const rawSlides = Array.isArray(parsed?.slides) ? parsed.slides : [];
     const slides: SmartCarouselSlide[] = rawSlides
@@ -188,10 +202,10 @@ export async function generateSmartCarousel(input: {
     title: input.topic,
     slides: [
       { headline: input.topic.slice(0, 42), subline: "اسحب لليمين عشان تعرف الخلاصة", badgeText: "دليل سريع" },
-      { headline: "1. حدد مستوى لعبك", subline: "المبتدئ يحتاج تحكم وراحة، المتقدم يحتاج باور", badgeText: "الخطوة 1" },
-      { headline: "2. الشكل والوزن", subline: "الدائري للتحكم والماسي لأعلى باور في السماش", badgeText: "الخطوة 2" },
-      { headline: "3. الفحص والأصالة", subline: "كل قطعة في إيس جير بتعدي فحص فني كامل", badgeText: "ضمان 100%" },
-      { headline: "محتار تختار إيه؟", subline: "اكتب مستواك في كومنت ونرشّحلك الأنسب فوراً", badgeText: "احفظ البوست" },
+      { headline: "حدد مستوى لعبك", subline: "المبتدئ يحتاج تحكم وراحة والمتقدم يحتاج باور", badgeText: "الخطوة 1" },
+      { headline: "الشكل والوزن", subline: "الدائري للتحكم والماسي لأعلى باور في السماش", badgeText: "الخطوة 2" },
+      { headline: "الفحص والأصالة", subline: "كل قطعة في إيس جير بتعدي فحص فني كامل", badgeText: "ضمان 100%" },
+      { headline: "محتار تختار إيه", subline: "اكتب مستواك في كومنت ونرشّحلك الأنسب فوراً", badgeText: "احفظ البوست" },
     ],
     caption: `ملخص سريع عن ${input.topic} 🎾\nاحفظ البوست عشان ترجعله، واكتب "تفاصيل" في كومنت لو عايز ترشيح لمستواك.`,
     hashtags: ["#بادل_مصر", "#تنس_مصر", "#AceGearStore", "#PadelEgypt"],

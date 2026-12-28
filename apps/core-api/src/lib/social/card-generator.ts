@@ -25,16 +25,16 @@ const BRAND_THEMES: Record<string, BrandCardTheme> = {
   },
 };
 
-// تشفير آمن للنصوص العربية والإنجليزية في روابط Cloudinary Transformations
-function encodeOverlayText(text: string): string {
-  return encodeURIComponent(text.trim())
-    .replace(/%2C/g, "%252C")
-    .replace(/%2F/g, "%252F")
-    .replace(/%3F/g, "%253F")
-    .replace(/%23/g, "%2523");
+function sanitizeAndEncodeOverlayText(text: string): string {
+  const cleaned = text
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\/\\?#%]/g, " ")
+    .replace(/,/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return encodeURIComponent(cleaned || " ");
 }
 
-// 1x1 PNG داكن لتوليد كروت نصية أو سلايدات كاروسيل بدون صورة خلفية
 const DARK_PIXEL_PNG_BASE64 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -52,6 +52,7 @@ export interface BrandedCardInput {
   clientId?: string;
   format?: "post_4_5" | "story_9_16";
   sourcePublicId?: string;
+  preResolvedCanvasId?: string;
   headline: string;
   subline?: string;
   priceBadge?: string;
@@ -71,40 +72,54 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
   const width = 1080;
   const height = isStory ? 1920 : 1350;
 
-  const basePublicId = input.sourcePublicId || (await ensureCanvasPublicId(theme.clientId));
+  const hasPhoto = Boolean(input.sourcePublicId);
+  const basePublicId =
+    input.sourcePublicId || input.preResolvedCanvasId || (await ensureCanvasPublicId(theme.clientId));
 
-  const layers: string[] = [
-    // ضبط المقاس + تدرج سينمائي خفيف في الأسفل والأعلى عشان الكلام العربي يقرأ بوضوح
-    `c_fill,g_auto,w_${width},h_${height},b_rgb:${theme.bgHex}`,
-    input.sourcePublicId ? `e_brightness:-18,e_contrast:10` : `e_colorize:100,co_rgb:${theme.bgHex}`,
-    // هيدر اسم البراند فوق
-    `l_text:Arial_34_bold:${encodeOverlayText(theme.brandName)},co_rgb:${theme.primaryHex},g_north,y_${isStory ? 150 : 75}`,
-  ];
+  const layers: string[] = [];
 
-  // رقم السلايد لو كاروسيل (مثلاً 1 / 5)
+  if (hasPhoto) {
+    layers.push(`c_fill,g_auto,w_${width},h_${height},b_rgb:${theme.bgHex}`);
+    layers.push("e_brightness:-25,e_contrast:12");
+  } else {
+    layers.push(`c_scale,w_${width},h_${height},e_colorize:100,co_rgb:${theme.bgHex}`);
+  }
+
+  // هيدر اسم البراند
+  layers.push(
+    `co_rgb:${theme.primaryHex},l_text:Arial_36_bold:${sanitizeAndEncodeOverlayText(theme.brandName)}`,
+    `fl_layer_apply,g_north,y_${isStory ? 150 : 80}`
+  );
+
+  // رقم السلايد (مثلاً 1 - 5 بدون / عشان ميضربش رابط Cloudinary)
   if (input.slideIndicator) {
     layers.push(
-      `l_text:Arial_28_bold:${encodeOverlayText(input.slideIndicator)},co_rgb:${theme.textHex},g_north_east,x_65,y_${isStory ? 150 : 75}`
+      `co_rgb:${theme.textHex},l_text:Arial_30_bold:${sanitizeAndEncodeOverlayText(input.slideIndicator)}`,
+      `fl_layer_apply,g_north_east,x_65,y_${isStory ? 150 : 80}`
     );
   }
 
-  // شارة الثقة أو العرض
+  // شارة الثقة
   if (input.badgeText) {
+    const paddedBadge = `  ${input.badgeText}  `;
     layers.push(
-      `l_text:Arial_32_bold:${encodeOverlayText(input.badgeText)},co_rgb:${theme.bgHex},b_rgb:${theme.primaryHex},bo_12px_solid_rgb:${theme.primaryHex},r_20,g_south,y_${isStory ? 560 : 340}`
+      `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:Arial_32_bold:${sanitizeAndEncodeOverlayText(paddedBadge)}`,
+      `fl_layer_apply,g_north,y_${isStory ? 340 : 210}`
     );
   }
 
-  // العنوان الرئيسي (يدعم العربي بسلاسة عبر Pango داخل Cloudinary)
+  // العنوان الرئيسي
   layers.push(
-    `l_text:Arial_62_bold:${encodeOverlayText(input.headline)},co_rgb:${theme.textHex},w_920,c_fit,g_south,y_${isStory ? 400 : 195}`
+    `co_rgb:${theme.textHex},c_fit,w_900,l_text:Arial_62_bold_center:${sanitizeAndEncodeOverlayText(input.headline)}`,
+    `fl_layer_apply,g_center,y_${hasPhoto ? (isStory ? 160 : 140) : -40}`
   );
 
   // السطر الفرعي أو السعر
-  const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("  •  ");
+  const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("  -  ");
   if (bottomLine) {
     layers.push(
-      `l_text:Arial_44_bold:${encodeOverlayText(bottomLine)},co_rgb:${theme.primaryHex},w_920,c_fit,g_south,y_${isStory ? 280 : 95}`
+      `co_rgb:${theme.primaryHex},c_fit,w_880,l_text:Arial_40_bold_center:${sanitizeAndEncodeOverlayText(bottomLine)}`,
+      `fl_layer_apply,g_south,y_${isStory ? 280 : 185}`
     );
   }
 
@@ -125,19 +140,24 @@ export async function buildBrandedCarouselUrls(input: {
   clientId?: string;
   slides: Array<{ headline: string; subline?: string; sourcePublicId?: string; badgeText?: string }>;
 }): Promise<Array<{ imageUrl: string; publicId: string; slideNumber: number }>> {
+  const clientId = input.clientId || "ace-gear";
+  const needsCanvas = input.slides.some((s) => !s.sourcePublicId);
+  const sharedCanvasId = needsCanvas ? await ensureCanvasPublicId(clientId) : undefined;
+
   const total = input.slides.length;
   const results: Array<{ imageUrl: string; publicId: string; slideNumber: number }> = [];
 
   for (let i = 0; i < total; i++) {
     const s = input.slides[i];
     const card = await buildBrandedSocialCardUrl({
-      clientId: input.clientId,
+      clientId,
       format: "post_4_5",
       sourcePublicId: s.sourcePublicId,
+      preResolvedCanvasId: sharedCanvasId,
       headline: s.headline,
       subline: s.subline,
       badgeText: s.badgeText,
-      slideIndicator: `${i + 1} / ${total}`,
+      slideIndicator: `${i + 1} - ${total}`,
     });
     results.push({ imageUrl: card.imageUrl, publicId: card.publicId, slideNumber: i + 1 });
   }

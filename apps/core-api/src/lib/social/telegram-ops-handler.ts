@@ -70,16 +70,32 @@ export function shouldHandleOpsOrSocialUpdate(update: TelegramUpdateLike, explic
   return false;
 }
 
-async function tgCall(method: string, payload: Record<string, unknown>) {
+async function tgCall(
+  method: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; description?: string; result?: unknown }> {
   const { token } = getTgEnv();
-  if (!token) return null;
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(20000),
-  });
-  return res.ok ? res.json() : null;
+  if (!token) return { ok: false, description: "Missing TELEGRAM_BOT_TOKEN" };
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      description?: string;
+      result?: unknown;
+    };
+    return {
+      ok: Boolean(res.ok && data.ok !== false),
+      description: data.description || (!res.ok ? `HTTP ${res.status}` : undefined),
+      result: data.result,
+    };
+  } catch (err) {
+    return { ok: false, description: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 async function sendText(chatId: string | number, text: string, replyMarkup?: Record<string, unknown>) {
@@ -344,7 +360,6 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
       return true;
     }
 
-    // توليد كاروسيل ذكي (5 سلايدات 1080x1350 + كابشن مصري بمهارة السوشيال)
     if (/^\/carousel(\s|$)/i.test(text)) {
       const topic = text.replace(/^\/carousel\s*/i, "").trim();
       if (!topic) {
@@ -355,6 +370,7 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         return true;
       }
 
+      await sendText(chatId, "⏳ جاري كتابة وتصميم 5 سلايدات كاروسيل بهوية البراند...");
       const plan = await generateSmartCarousel({ topic, slidesCount: 5 });
       const cards = await buildBrandedCarouselUrls({
         clientId: "ace-gear",
@@ -382,8 +398,7 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         chatId,
       });
 
-      // إرسال السلايدات كألبوم صور للمعاينة على تليجرام
-      await tgCall("sendMediaGroup", {
+      const mg = await tgCall("sendMediaGroup", {
         chat_id: chatId,
         media: cards.map((c, idx) => ({
           type: "photo",
@@ -392,9 +407,13 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         })),
       });
 
+      const fallbackNote = mg.ok
+        ? ""
+        : `\n\n⚠️ تعذّر عرض الألبوم مباشرة (${mg.description || "Telegram fetch error"}).\nروابط السلايدات:\n${cards.map((c) => `${c.slideNumber}) ${c.imageUrl}`).join("\n")}`;
+
       await sendText(
         chatId,
-        `🤖 الكابشن المولّد (${plan.provider} | محور: ${plan.contentPillar}):\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`,
+        `🤖 الكابشن المولّد (${plan.provider} | محور: ${plan.contentPillar}):\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}${fallbackNote}`,
         socialApprovalKeyboard(draft.id)
       );
       return true;
@@ -410,6 +429,7 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         return true;
       }
 
+      await sendText(chatId, "🎨 جاري تصميم الكارت وكتابة الكابشن...");
       const [headline, priceBadge, badgeText] = raw.split("|").map((s) => s.trim());
       let sourcePublicId: string | undefined;
       if (msg.photo && msg.photo.length > 0) {
@@ -450,12 +470,20 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         chatId,
       });
 
-      await tgCall("sendPhoto", {
+      const photoRes = await tgCall("sendPhoto", {
         chat_id: chatId,
         photo: card.imageUrl,
-        caption: `🎨 جاهز للموافقة (${smart.provider})\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`,
+        caption: `🎨 جاهز للموافقة (${smart.provider})\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`.slice(0, 1000),
         reply_markup: socialApprovalKeyboard(draft.id),
       });
+
+      if (!photoRes.ok) {
+        await sendText(
+          chatId,
+          `⚠️ تعذّر إرسال الصورة مباشرة (${photoRes.description}).\n🔗 رابط التصميم:\n${card.imageUrl}\n\n${draft.caption}`,
+          socialApprovalKeyboard(draft.id)
+        );
+      }
       return true;
     }
 
@@ -471,6 +499,7 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         return true;
       }
 
+      await sendText(chatId, "☁️ جاري رفع الميديا وتجهيز الكابشن...");
       const mediaItems: SocialMediaItem[] = [];
       let postType: "reel" | "image" = "image";
 

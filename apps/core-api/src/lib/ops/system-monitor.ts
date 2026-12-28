@@ -52,6 +52,102 @@ function getSupabaseEnv() {
   return { url, key };
 }
 
+async function checkVercelResource(): Promise<ResourceHealth> {
+  const token = (process.env.VERCEL_TOKEN || "").trim();
+  const teamId = (process.env.VERCEL_TEAM_ID || "").trim();
+  const teamQuery = teamId ? `&teamId=${encodeURIComponent(teamId)}` : "";
+
+  if (!token) {
+    return {
+      name: "Vercel Hosting",
+      ok: true,
+      usedLabel: "بدون VERCEL_TOKEN",
+      percentUsed: null,
+      alert: false,
+      details: "أضف VERCEL_TOKEN في Vercel لتفعيل مراقبة كل مشاريعك وعمليات النشر والـ Builds",
+    };
+  }
+
+  try {
+    const headers = { Authorization: `Bearer ${token}` };
+    const since24h = Date.now() - 24 * 60 * 60 * 1000;
+
+    const [projRes, depRes] = await Promise.all([
+      fetch(`https://api.vercel.com/v9/projects?limit=20${teamQuery}`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      }),
+      fetch(`https://api.vercel.com/v6/deployments?limit=100&since=${since24h}${teamQuery}`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      }),
+    ]);
+
+    if (!projRes.ok) {
+      return {
+        name: "Vercel Hosting",
+        ok: false,
+        usedLabel: `HTTP ${projRes.status}`,
+        percentUsed: null,
+        alert: true,
+        details: "تعذّر الاتصال بـ Vercel API — راجع صلاحية VERCEL_TOKEN",
+      };
+    }
+
+    const projData = (await projRes.json()) as {
+      projects?: Array<{
+        name: string;
+        targets?: { production?: { readyState?: string; url?: string } };
+      }>;
+    };
+    const depData = depRes.ok
+      ? ((await depRes.json()) as { deployments?: Array<{ state?: string; name?: string }> })
+      : { deployments: [] };
+
+    const projects = projData.projects || [];
+    const dailyDeps = depData.deployments?.length ?? 0;
+    const dailyLimit = 100; // Vercel Hobby limit: 100 deployments / 24h
+    const pct = Math.round((dailyDeps / dailyLimit) * 1000) / 10;
+
+    const failedProjects = projects
+      .filter((p) => p.targets?.production?.readyState === "ERROR")
+      .map((p) => p.name);
+
+    const projectSummary = projects
+      .slice(0, 4)
+      .map((p) => {
+        const st = p.targets?.production?.readyState || "UNKNOWN";
+        const icon = st === "READY" ? "✅" : st === "ERROR" ? "🔴" : "🟡";
+        return `${icon}${p.name}`;
+      })
+      .join(" | ");
+
+    const hasAlert = failedProjects.length > 0 || pct >= 75;
+    const details =
+      failedProjects.length > 0
+        ? `مشاريع بها Build فاشل: ${failedProjects.join(", ")} | ${projectSummary}`
+        : `المشاريع (${projects.length}): ${projectSummary || "لا يوجد"}`;
+
+    return {
+      name: "Vercel Hosting",
+      ok: failedProjects.length === 0,
+      usedLabel: `${dailyDeps} / ${dailyLimit} نشر اليوم (${pct}%)`,
+      percentUsed: pct,
+      alert: hasAlert,
+      details,
+    };
+  } catch (err) {
+    return {
+      name: "Vercel Hosting",
+      ok: false,
+      usedLabel: "خطأ اتصال",
+      percentUsed: null,
+      alert: true,
+      details: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 async function checkSupabaseResource(): Promise<ResourceHealth> {
   const { url, key } = getSupabaseEnv();
   if (!url || !key) {
@@ -266,8 +362,9 @@ async function checkGithubActionsResource(): Promise<ResourceHealth> {
 }
 
 export async function runFullSystemStatus(): Promise<FullSystemStatusReport> {
-  const [rawSites, supabaseRes, cloudinaryRes, githubRes] = await Promise.all([
+  const [rawSites, vercelRes, supabaseRes, cloudinaryRes, githubRes] = await Promise.all([
     checkAllSites().catch(() => []),
+    checkVercelResource(),
     checkSupabaseResource(),
     checkCloudinaryResource(),
     checkGithubActionsResource(),
@@ -283,7 +380,7 @@ export async function runFullSystemStatus(): Promise<FullSystemStatusReport> {
     error: r.error,
   }));
 
-  const resources = [supabaseRes, cloudinaryRes, githubRes];
+  const resources = [vercelRes, supabaseRes, cloudinaryRes, githubRes];
   const alerts: string[] = [];
 
   for (const s of sites) {
