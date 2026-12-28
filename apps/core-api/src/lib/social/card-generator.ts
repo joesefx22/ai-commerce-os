@@ -1,4 +1,5 @@
 import { getCloudinaryConfig, uploadToCloudinary } from "../media/cloudinary";
+import { renderStudioTemplatePng, type CardTemplateRole } from "./template-renderer";
 
 export interface BrandCardTheme {
   clientId: string;
@@ -13,19 +14,21 @@ const BRAND_THEMES: Record<string, BrandCardTheme> = {
     clientId: "ace-gear",
     brandName: "ACE GEAR STORE",
     primaryHex: "00B8FF",
-    bgHex: "07090D",
-    textHex: "F7F7F5",
+    bgHex: "05080F",
+    textHex: "F8FAFC",
   },
   "am-elixir": {
     clientId: "am-elixir",
     brandName: "A&M ELIXIR",
     primaryHex: "D4AF37",
-    bgHex: "0B0907",
+    bgHex: "090705",
     textHex: "FAF6EE",
   },
 };
 
-function sanitizeAndEncodeOverlayText(text: string): string {
+const ARABIC_FONT = (process.env.CLOUDINARY_ARABIC_FONT || "Cairo-Bold.ttf").trim();
+
+function sanitizeOverlay(text: string): string {
   const cleaned = text
     .replace(/[\r\n]+/g, " ")
     .replace(/[\/\\?#%]/g, " ")
@@ -35,15 +38,45 @@ function sanitizeAndEncodeOverlayText(text: string): string {
   return encodeURIComponent(cleaned || " ");
 }
 
-const DARK_PIXEL_PNG_BASE64 =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+async function ensureDesignerTemplatePublicId(input: {
+  theme: BrandCardTheme;
+  role: CardTemplateRole;
+  slideIndex: number;
+  totalSlides: number;
+  watermarkWord?: string;
+}): Promise<string> {
+  const { cloudName } = getCloudinaryConfig();
+  const folder = `studio-system/${input.theme.clientId}`;
+  const publicIdName = `tpl-v2-${input.role}-${input.slideIndex}-of-${input.totalSlides}`;
+  const fullPublicId = `${folder}/${publicIdName}`;
 
-async function ensureCanvasPublicId(clientId: string): Promise<string> {
+  // فحص سريع هل القالب متكيش على Cloudinary قبل ما نولّده (توفير وقت ومساحة)
+  try {
+    const check = await fetch(`https://res.cloudinary.com/${cloudName}/image/upload/${fullPublicId}.png`, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (check.ok) return fullPublicId;
+  } catch {
+    // will generate below
+  }
+
+  const pngBuf = await renderStudioTemplatePng({
+    brandName: input.theme.brandName,
+    primaryHex: input.theme.primaryHex,
+    bgHex: input.theme.bgHex,
+    role: input.role,
+    slideIndex: input.slideIndex,
+    totalSlides: input.totalSlides,
+    watermarkWord: input.watermarkWord,
+  });
+
   const uploaded = await uploadToCloudinary({
-    file: DARK_PIXEL_PNG_BASE64,
-    folder: `studio-system/${clientId}`,
-    publicId: "brand-canvas-v1",
+    file: pngBuf,
+    folder,
+    publicId: publicIdName,
     resourceType: "image",
+    filename: `${publicIdName}.png`,
   });
   return uploaded.publicId;
 }
@@ -52,12 +85,10 @@ export interface BrandedCardInput {
   clientId?: string;
   format?: "post_4_5" | "story_9_16";
   sourcePublicId?: string;
-  preResolvedCanvasId?: string;
   headline: string;
   subline?: string;
   priceBadge?: string;
   badgeText?: string;
-  slideIndicator?: string;
 }
 
 export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promise<{
@@ -68,98 +99,145 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
 }> {
   const { cloudName } = getCloudinaryConfig();
   const theme = BRAND_THEMES[input.clientId || "ace-gear"] || BRAND_THEMES["ace-gear"];
-  const isStory = input.format === "story_9_16";
   const width = 1080;
-  const height = isStory ? 1920 : 1350;
+  const height = 1350;
 
+  let basePublicId: string;
   const hasPhoto = Boolean(input.sourcePublicId);
-  const basePublicId =
-    input.sourcePublicId || input.preResolvedCanvasId || (await ensureCanvasPublicId(theme.clientId));
+
+  if (hasPhoto && input.sourcePublicId) {
+    const photoUrl = `https://res.cloudinary.com/${cloudName}/image/upload/c_fill,g_auto,w_944,h_640,f_png,q_auto/${input.sourcePublicId}.png`;
+    const composedBuf = await renderStudioTemplatePng({
+      brandName: theme.brandName,
+      primaryHex: theme.primaryHex,
+      bgHex: theme.bgHex,
+      role: "product",
+      photoUrl,
+    });
+    const uploaded = await uploadToCloudinary({
+      file: composedBuf,
+      folder: `${theme.clientId}/social-cards`,
+      resourceType: "image",
+      filename: `card-${Date.now()}.png`,
+    });
+    basePublicId = uploaded.publicId;
+  } else {
+    basePublicId = await ensureDesignerTemplatePublicId({
+      theme,
+      role: "product",
+      slideIndex: 1,
+      totalSlides: 1,
+    });
+  }
 
   const layers: string[] = [];
 
-  if (hasPhoto) {
-    layers.push(`c_fill,g_auto,w_${width},h_${height},b_rgb:${theme.bgHex}`);
-    layers.push("e_brightness:-25,e_contrast:12");
-  } else {
-    layers.push(`c_scale,w_${width},h_${height},e_colorize:100,co_rgb:${theme.bgHex}`);
-  }
-
-  // هيدر اسم البراند
-  layers.push(
-    `co_rgb:${theme.primaryHex},l_text:Arial_36_bold:${sanitizeAndEncodeOverlayText(theme.brandName)}`,
-    `fl_layer_apply,g_north,y_${isStory ? 150 : 80}`
-  );
-
-  // رقم السلايد (مثلاً 1 - 5 بدون / عشان ميضربش رابط Cloudinary)
-  if (input.slideIndicator) {
-    layers.push(
-      `co_rgb:${theme.textHex},l_text:Arial_30_bold:${sanitizeAndEncodeOverlayText(input.slideIndicator)}`,
-      `fl_layer_apply,g_north_east,x_65,y_${isStory ? 150 : 80}`
-    );
-  }
-
-  // شارة الثقة
   if (input.badgeText) {
-    const paddedBadge = `  ${input.badgeText}  `;
     layers.push(
-      `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:Arial_32_bold:${sanitizeAndEncodeOverlayText(paddedBadge)}`,
-      `fl_layer_apply,g_north,y_${isStory ? 340 : 210}`
+      `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_28_center:${sanitizeOverlay(`  ${input.badgeText}  `)}`,
+      `fl_layer_apply,g_north,y_${hasPhoto ? 850 : 285}`
     );
   }
 
-  // العنوان الرئيسي
   layers.push(
-    `co_rgb:${theme.textHex},c_fit,w_900,l_text:Arial_62_bold_center:${sanitizeAndEncodeOverlayText(input.headline)}`,
-    `fl_layer_apply,g_center,y_${hasPhoto ? (isStory ? 160 : 140) : -40}`
+    `co_rgb:${theme.textHex},c_fit,w_840,l_text:${ARABIC_FONT}_${hasPhoto ? 54 : 68}_center_line_spacing_12:${sanitizeOverlay(input.headline)}`,
+    `fl_layer_apply,g_north,y_${hasPhoto ? 935 : 460}`
   );
 
-  // السطر الفرعي أو السعر
-  const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("  -  ");
+  const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("   •   ");
   if (bottomLine) {
     layers.push(
-      `co_rgb:${theme.primaryHex},c_fit,w_880,l_text:Arial_40_bold_center:${sanitizeAndEncodeOverlayText(bottomLine)}`,
-      `fl_layer_apply,g_south,y_${isStory ? 280 : 185}`
+      `co_rgb:${theme.primaryHex},c_fit,w_820,l_text:${ARABIC_FONT}_${hasPhoto ? 44 : 46}_center_line_spacing_10:${sanitizeOverlay(bottomLine)}`,
+      `fl_layer_apply,g_north,y_${hasPhoto ? 1110 : 760}`
     );
   }
 
   layers.push("f_png,q_auto:good");
 
-  const transformation = layers.join("/");
-  const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${transformation}/${basePublicId}.png`;
-
-  return {
-    imageUrl,
-    publicId: basePublicId,
-    width,
-    height,
-  };
+  const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${layers.join("/")}/${basePublicId}.png`;
+  return { imageUrl, publicId: basePublicId, width, height };
 }
 
 export async function buildBrandedCarouselUrls(input: {
   clientId?: string;
   slides: Array<{ headline: string; subline?: string; sourcePublicId?: string; badgeText?: string }>;
 }): Promise<Array<{ imageUrl: string; publicId: string; slideNumber: number }>> {
-  const clientId = input.clientId || "ace-gear";
-  const needsCanvas = input.slides.some((s) => !s.sourcePublicId);
-  const sharedCanvasId = needsCanvas ? await ensureCanvasPublicId(clientId) : undefined;
-
+  const { cloudName } = getCloudinaryConfig();
+  const theme = BRAND_THEMES[input.clientId || "ace-gear"] || BRAND_THEMES["ace-gear"];
   const total = input.slides.length;
   const results: Array<{ imageUrl: string; publicId: string; slideNumber: number }> = [];
 
   for (let i = 0; i < total; i++) {
     const s = input.slides[i];
-    const card = await buildBrandedSocialCardUrl({
-      clientId,
-      format: "post_4_5",
-      sourcePublicId: s.sourcePublicId,
-      preResolvedCanvasId: sharedCanvasId,
-      headline: s.headline,
-      subline: s.subline,
-      badgeText: s.badgeText,
-      slideIndicator: `${i + 1} - ${total}`,
+    const slideNum = i + 1;
+    const role: CardTemplateRole = i === 0 ? "cover" : i === total - 1 ? "cta" : "content";
+
+    const basePublicId = await ensureDesignerTemplatePublicId({
+      theme,
+      role,
+      slideIndex: slideNum,
+      totalSlides: total,
+      watermarkWord: theme.clientId === "am-elixir" ? "LUXURY" : "PRO GUIDE",
     });
-    results.push({ imageUrl: card.imageUrl, publicId: card.publicId, slideNumber: i + 1 });
+
+    const layers: string[] = [];
+
+    if (role === "cover") {
+      if (s.badgeText) {
+        layers.push(
+          `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_30_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
+          "fl_layer_apply,g_north,y_285"
+        );
+      }
+      layers.push(
+        `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_74_center_line_spacing_14:${sanitizeOverlay(s.headline)}`,
+        "fl_layer_apply,g_north,y_435"
+      );
+      if (s.subline) {
+        layers.push(
+          `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center_line_spacing_12:${sanitizeOverlay(s.subline)}`,
+          "fl_layer_apply,g_north,y_825"
+        );
+      }
+    } else if (role === "content") {
+      if (s.badgeText) {
+        layers.push(
+          `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_28_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
+          "fl_layer_apply,g_north,y_265"
+        );
+      }
+      layers.push(
+        `co_rgb:${theme.textHex},c_fit,w_800,l_text:${ARABIC_FONT}_64_center_line_spacing_14:${sanitizeOverlay(s.headline)}`,
+        "fl_layer_apply,g_north,y_395"
+      );
+      if (s.subline) {
+        layers.push(
+          `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center_line_spacing_14:${sanitizeOverlay(s.subline)}`,
+          "fl_layer_apply,g_north,y_745"
+        );
+      }
+    } else {
+      // Slide الأخير (CTA) — نص الـ CTA ينزل جوه الزر السيان المتوهج بالظبط
+      layers.push(
+        `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_68_center_line_spacing_14:${sanitizeOverlay(s.headline)}`,
+        "fl_layer_apply,g_north,y_335"
+      );
+      if (s.subline) {
+        layers.push(
+          `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_38_center_line_spacing_12:${sanitizeOverlay(s.subline)}`,
+          "fl_layer_apply,g_north,y_600"
+        );
+      }
+      const ctaLabel = (s.badgeText || "اكتب تفاصيل في كومنت").slice(0, 28);
+      layers.push(
+        `co_rgb:${theme.bgHex},c_fit,w_580,l_text:${ARABIC_FONT}_38_center:${sanitizeOverlay(ctaLabel)}`,
+        "fl_layer_apply,g_north,y_892"
+      );
+    }
+
+    layers.push("f_png,q_auto:good");
+    const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${layers.join("/")}/${basePublicId}.png`;
+    results.push({ imageUrl, publicId: basePublicId, slideNumber: slideNum });
   }
 
   return results;
