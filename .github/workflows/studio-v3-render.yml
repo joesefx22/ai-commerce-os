@@ -1,0 +1,84 @@
+name: AI Creative Studio V3 Render
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_dir:
+        description: "مسار مجلد المشروع داخل الريبو"
+        required: true
+        default: "studio/benchmarks/golden-01-cinematic"
+      voice:
+        description: "صوت Gemini TTS المصري"
+        required: true
+        default: "Orus"
+        type: choice
+        options:
+          - Orus
+          - Puck
+      quality:
+        description: "جودة الرندر (preview-540p للمراجعة السريعة | final-1080p للنشر)"
+        required: true
+        default: "preview-540p"
+        type: choice
+        options:
+          - preview-540p
+          - final-1080p
+
+jobs:
+  render-studio-v3:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install FFmpeg & Arabic Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+
+      - name: Prepare Audio (Gemini TTS), Captions (Whisper) & QC Gate
+        working-directory: apps/video-engine
+        env:
+          STUDIO_PROJECT_DIR: ${{ github.event.inputs.project_dir }}
+          STUDIO_VOICE: ${{ github.event.inputs.voice }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          npm install --no-audit --no-fund
+          node scripts/prepare-v3.mjs
+
+      - name: Render StudioReelV3 (Remotion)
+        working-directory: apps/video-engine
+        env:
+          RENDER_QUALITY: ${{ github.event.inputs.quality }}
+        run: |
+          if [ "$RENDER_QUALITY" = "preview-540p" ]; then
+            npx remotion render src/index.ts StudioReelV3 out/reel-v3-preview.mp4 --props=out/props-v3.json --scale=0.5 --crf=26
+          else
+            npx remotion render src/index.ts StudioReelV3 out/reel-v3-final.mp4 --props=out/props-v3.json --scale=1 --crf=18
+          fi
+
+      - name: Upload V3 Render + QC Report + CapCut Kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioV3-${{ github.event.inputs.quality }}-${{ github.event.inputs.voice }}
+          path: |
+            apps/video-engine/out/reel-v3-*.mp4
+            apps/video-engine/out/qc-report.json
+            apps/video-engine/out/capcut-kit
+          retention-days: 14
+
+      - name: Notify 7oksha on Telegram
+        if: success()
+        env:
+          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
+        run: |
+          curl -fsS -X POST "https://ai-commerce-os-core-api.vercel.app/api/evals/notify" \
+            -H "Content-Type: application/json" \
+            -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}" \
+            -d "{\"text\":\"🎬 استوديو V3 خلّص الرندر (${{ github.event.inputs.quality }} بصوت ${{ github.event.inputs.voice }})!\nافتح GitHub Actions -> Summary -> Artifacts لتحميل الفيديو + qc-report.json + CapCut Kit.\"}"
