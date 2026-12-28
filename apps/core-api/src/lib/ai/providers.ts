@@ -23,7 +23,7 @@ export const PROVIDER_ENDPOINTS = {
 export function getModelConfig() {
   return {
     // NVIDIA NIM (الأقوى في الجودة والرد البشري والأدوات)
-    nvidiaQwen: process.env.NVIDIA_QWEN_MODEL?.trim() || "qwen/qwen4-35b-a3b",
+    nvidiaQwen: process.env.NVIDIA_QWEN_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
     nvidiaAgent: process.env.NVIDIA_AGENT_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
     nvidiaFast: process.env.NVIDIA_FAST_MODEL?.trim() || "nvidia/nemotron-3.5-lightning-30b-a3b",
     nvidiaUltra: process.env.NVIDIA_ULTRA_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b",

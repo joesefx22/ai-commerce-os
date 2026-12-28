@@ -88,10 +88,10 @@ export async function buildUsageReport(): Promise<string> {
   const roleMap = [
     "🗺️ توزيع الموديلات الحالي في 7oksha:",
     "• الردود اليومية والأدوات: nemotron-3.5-super-vl-120b (NIM) -> qwen/qwen3.8-27b (Groq) -> openai/gpt-oss-120b (Groq)",
-    "• الشكاوى والإقناع: openai/gpt-oss-120b (Groq) -> nemotron-3.5-super-vl-120b (NIM) -> qwen/qwen4-35b-a3b (NIM)",
+    "• الشكاوى والإقناع: openai/gpt-oss-120b (Groq) -> nemotron-3.5-super-vl-120b (NIM) -> nemotron-3.5-super-vl-120b (NIM)",
     "• التصنيف والذاكرة: qwen/qwen3.8-27b (Groq) -> openai/gpt-oss-20b (Groq)",
     "• الفويس نوتس: gemini-3.5-flash-lite (Google) -> whisper-large-v3 (Groq)",
-    "• التسويق والمحتوى: qwen/qwen4-35b-a3b (NIM) -> openai/gpt-oss-120b (Groq)\n• التحليل الثقيل (Actions): nvidia/nemotron-3-ultra-550b-a55b (NIM)",
+    "• التسويق والمحتوى: nemotron-3.5-super-vl-120b (NIM) -> openai/gpt-oss-120b (Groq)\n• التحليل الثقيل (Actions): nvidia/nemotron-3-ultra-550b-a55b (NIM)",
   ].join("\n");
 
   if (!db) {

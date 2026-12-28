@@ -1,10 +1,10 @@
-name: Ace Gear Video Engine (Cloud Render)
+name: Ace Gear Video Engine V2 (Voice + Multi-Scene Reel)
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "نوع الفيديو (promo-reel قالب إعلاني | auto-edit-raw قص صمت وترجمة)"
+        description: "نوع الفيديو (promo-reel ريلز كامل بصوت مصري | auto-edit-raw قص صمت وترجمة فيديو خام)"
         required: true
         default: "promo-reel"
         type: choice
@@ -12,13 +12,13 @@ on:
           - promo-reel
           - auto-edit-raw
       title:
-        description: "عنوان المنتج (لوضع promo-reel)"
+        description: "اسم المنتج (لوضع promo-reel)"
         required: false
         default: "مضرب بادل بابولات Technical Viper 2026"
-      subtitle:
-        description: "وصف قصير (لوضع promo-reel)"
+      specs:
+        description: "المواصفات مفصولة بـ | (مثال: كربون 12K | وزن 365 جم | شكل ماسي)"
         required: false
-        default: "كربون 12K أصلي 100% — شحن مجاني لكل مصر"
+        default: "كربون 12K | وزن 365 جم | شكل ماسي للباور | أصلي ومفحوص 100%"
       priceEgp:
         description: "السعر الحالي (ج.م)"
         required: false
@@ -27,10 +27,22 @@ on:
         description: "السعر قبل الخصم (اختياري)"
         required: false
         default: "12,900"
-      imageUrl:
-        description: "رابط صورة المنتج"
+      voice:
+        description: "الصوت المصري (Edge TTS مجاني)"
         required: false
-        default: "https://ace-gear-store-3vk1.vercel.app/images/cards/padel-card.webp"
+        default: "ar-EG-ShakirNeural"
+        type: choice
+        options:
+          - ar-EG-ShakirNeural
+          - ar-EG-SalmaNeural
+      imageUrls:
+        description: "روابط صور المنتج مفصولة بفاصلة , (حتى 4 صور للمشاهد)"
+        required: false
+        default: "https://ace-gear-store-3vk1.vercel.app/images/cards/padel-card.webp,https://ace-gear-store-3vk1.vercel.app/images/cards/tennis-card.webp,https://ace-gear-store-3vk1.vercel.app/images/cards/shoes-card.webp"
+      musicUrl:
+        description: "رابط موسيقى خلفية MP3 (اختياري — اتركه فارغاً للنبضة الرياضية التلقائية)"
+        required: false
+        default: ""
       rawVideoUrl:
         description: "رابط تحميل مباشر للفيديو الخام (لوضع auto-edit-raw فقط)"
         required: false
@@ -48,31 +60,29 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Render Branded Promo Reel with Remotion
+      - name: Install FFmpeg & Arabic Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core python3-venv
+
+      - name: Render Multi-Scene Voiceover Promo Reel (V2)
         if: github.event.inputs.mode == 'promo-reel'
         working-directory: apps/video-engine
         env:
           REEL_TITLE: ${{ github.event.inputs.title }}
-          REEL_SUBTITLE: ${{ github.event.inputs.subtitle }}
+          REEL_SPECS: ${{ github.event.inputs.specs }}
           REEL_PRICE: ${{ github.event.inputs.priceEgp }}
           REEL_OLD_PRICE: ${{ github.event.inputs.oldPriceEgp }}
-          REEL_IMAGE: ${{ github.event.inputs.imageUrl }}
+          REEL_VOICE: ${{ github.event.inputs.voice }}
+          REEL_IMAGES: ${{ github.event.inputs.imageUrls }}
+          REEL_MUSIC_URL: ${{ github.event.inputs.musicUrl }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet edge-tts
           npm install --no-audit --no-fund
-          node -e '
-            const fs = require("fs");
-            fs.mkdirSync("out", { recursive: true });
-            fs.writeFileSync("out/props.json", JSON.stringify({
-              title: process.env.REEL_TITLE,
-              subtitle: process.env.REEL_SUBTITLE,
-              priceEgp: process.env.REEL_PRICE,
-              oldPriceEgp: process.env.REEL_OLD_PRICE,
-              badge: "أصلي ومفحوص 100%",
-              accentColor: "#00B8FF",
-              imageUrl: process.env.REEL_IMAGE,
-              cta: "اطلب الآن من Ace Gear Store"
-            }));
-          '
+          node scripts/prepare-reel.mjs
           npx remotion render src/index.ts AceProductReel out/reel.mp4 --props=out/props.json
 
       - name: Auto-Cut Silences & Subtitle Raw Video (FFmpeg)
@@ -82,14 +92,15 @@ jobs:
           RAW_VIDEO_URL: ${{ github.event.inputs.rawVideoUrl }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
           node scripts/auto-edit-raw.mjs
 
-      - name: Upload Final Reel MP4
+      - name: Upload Final Reel + CapCut Raw Kit
         uses: actions/upload-artifact@v4
         with:
-          name: AceGear-Reel-MP4
-          path: apps/video-engine/out/reel.mp4
+          name: AceGear-Reel-V2-Pack
+          path: |
+            apps/video-engine/out/reel.mp4
+            apps/video-engine/out/capcut-kit
           retention-days: 14
 
       - name: Notify 7oksha on Telegram
@@ -100,4 +111,4 @@ jobs:
           curl -fsS -X POST "https://ai-commerce-os-core-api.vercel.app/api/evals/notify" \
             -H "Content-Type: application/json" \
             -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}" \
-            -d "{\"text\":\"🎬 الفيديو جاهز للتحميل! (الوضع: ${{ github.event.inputs.mode }})\nافتح GitHub Actions -> Summary -> Artifacts -> AceGear-Reel-MP4\"}"
+            -d "{\"text\":\"🎬 الريلز الجديد V2 جاهز للتحميل (بالصوت المصري والموسيقى والمشاهد + ملفات CapCut)!\nافتح GitHub Actions -> Summary -> Artifacts -> AceGear-Reel-V2-Pack\"}"
