@@ -55,7 +55,7 @@ async function classifyIntent(message: string): Promise<ClassificationResult> {
 catalog | sales_haggle | order | tracking | complaint | general
 وإذا كان العميل متعصب أو غاضب أضف كلمة :angry بعد التصنيف.`,
       message,
-      { timeoutMs: 4500 }
+      { timeoutMs: 8000 }
     );
     const raw = res.text.trim().toLowerCase();
     const frustrated = raw.includes("angry");
@@ -101,11 +101,10 @@ async function runOpenAIToolLoop(params: {
       messages,
       tools: CS_OPENAI_TOOLS as unknown as Array<Record<string, unknown>>,
       temperature: 0.3,
-      timeoutMs: params.timeoutMs ?? 13000,
+      timeoutMs: params.timeoutMs ?? 28000,
     });
 
     if (res.toolCalls.length === 0) {
-      // حارس الدقة: لو سؤال عن الكتالوج والموديل نسي يستدعي search_products، نجلب الكتالوج الحقيقي فوراً ونخليه يرد بدقة
       if (params.intent === "catalog" && !toolsUsed.includes("search_products") && !forcedSearchDone) {
         forcedSearchDone = true;
         toolsUsed.push("search_products");
@@ -209,7 +208,7 @@ async function runGeminiToolLoop(params: {
         tools: CS_GEMINI_TOOLS,
         generationConfig: { temperature: 0.3 },
       }),
-      signal: AbortSignal.timeout(params.timeoutMs ?? 14000),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 22000),
     });
 
     if (!res.ok) {
@@ -320,7 +319,7 @@ async function updateCustomerMemory(senderId: string, history: HistoryRow[], lat
       `الموظف: ${latestBot}`,
     ].join("\n");
 
-    const summary = await routeAI("classify", SKILL_SUMMARIZATION_MEMORY, transcript, { timeoutMs: 6000 });
+    const summary = await routeAI("classify", SKILL_SUMMARIZATION_MEMORY, transcript, { timeoutMs: 8000 });
     if (summary.text && summary.text.length >= 10) {
       await db.from("ops_customer_memory").upsert({
         phone: senderId,
@@ -398,24 +397,14 @@ export async function runCustomerServiceAgent(params: {
     intent: cls.intent,
   };
 
-  const isComplex = cls.intent === "complaint" || cls.intent === "sales_haggle" || cls.frustrated;
-
-  // التشكيلة الحقيقية المثبتة:
-  // العادي: Groq Qwen 3.8 27B -> NVIDIA Qwen 4 35B -> NVIDIA Super VL 120B -> Google Flash-Lite
-  // الشكاوى/الإقناع: NVIDIA Qwen 4 35B -> Groq GPT-OSS 120B -> NVIDIA Super VL 120B -> Google Flash-Lite
-  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = isComplex
-    ? [
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 13000 }) },
-        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 11000 }) },
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 13000 }) },
-        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 13000 }) },
-      ]
-    : [
-        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 11000 }) },
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 13000 }) },
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 13000 }) },
-        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 13000 }) },
-      ];
+  // ترتيب أولوية الكفاءة العالية مع مهلة تفكير مريحة (28 ثانية للأساسي + احتياطيات سريعة)
+  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = [
+    { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 28000 }) },
+    { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 20000 }) },
+    { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 16000 }) },
+    { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 14000 }) },
+    { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 16000 }) },
+  ];
 
   const runnable = candidates.filter((c) => Boolean(getProviderKey(c.provider)));
   const errors: string[] = [];

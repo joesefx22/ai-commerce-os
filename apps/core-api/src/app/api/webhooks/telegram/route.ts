@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { runCustomerServiceAgent } from "@/lib/ai/cs-agent";
 import { analyzeCompetitorUrl, generateCampaignPack } from "@/lib/ai/marketing";
 import {
@@ -9,6 +9,7 @@ import {
   runModelsDiagnostic,
   transcribeVoice,
 } from "@/lib/ai/router";
+import { buildUsageReport } from "@/lib/ai/usage";
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
 import { sendMetaReply, type ChannelType } from "@/lib/meta";
 import { buildDailyDigestMessage } from "@/lib/reports/daily-digest";
@@ -22,6 +23,16 @@ import {
 } from "@/lib/telegram";
 
 export const maxDuration = 60;
+
+async function sendTypingIndicator(chatId: string): Promise<void> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return;
+  await fetch(`https://api.telegram.org/bot${token}/sendChatAction`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, action: "typing" }),
+  }).catch(() => null);
+}
 
 interface AceInventoryRow {
   title_ar: string;
@@ -223,27 +234,38 @@ export async function POST(req: NextRequest) {
   if (cmd === "/start") {
     await sendTelegramMessage(
       chatId,
-      `أهلاً بك في غرفة عمليات Ace Gear Store 🚀 (الإصدار 5.2 — Skills + Multi-Provider)
+      `أهلاً بك في غرفة عمليات Ace Gear Store 🚀 (الإصدار 5.3 — Deep Thinking + Usage Telemetry)
+
+أوامر الذكاء والاستهلاك:
+• /usage — تفاصيل الحدود ونسبة الاستهلاك وتوزيع الموديلات
+• /test_models — فحص سرعة وحالة كل الموديلات
+• /sim_customer نص الرسالة — تجربة الوكيل البشري
+• /reply | /review_chats | /resume_ai | /reset_sim
 
 أوامر النمو والتسويق:
 • /campaign مضرب بابولات — سكريبت ريلز + بوست + برومبتات
 • /spy https://competitor.com — تحليل منافس
 • /daily_now — التقرير الليلي الشامل الآن
 
-أوامر خدمة العملاء والـ Skills:
-• /sim_customer نص الرسالة — تجربة الوكيل البشري
-• /reply | /review_chats | /resume_ai | /reset_sim
-
-أوامر المتجر والنظام:
+أوامر المتجر والمواقع:
 • /stock | /orders | /report | /expense | /set_bank
-• /check | /sites | /test_models | /db | /status`
+• /check | /sites | /db | /status`
     );
     return NextResponse.json({ ok: true });
   }
 
+  if (cmd === "/usage") {
+    const report = await buildUsageReport();
+    await sendTelegramMessage(chatId, report);
+    return NextResponse.json({ ok: true });
+  }
+
   if (cmd === "/test_models") {
-    const diag = await runModelsDiagnostic();
-    await sendTelegramMessage(chatId, diag);
+    await sendTypingIndicator(chatId);
+    after(async () => {
+      const diag = await runModelsDiagnostic();
+      await sendTelegramMessage(chatId, diag);
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -289,8 +311,11 @@ export async function POST(req: NextRequest) {
   }
 
   if (cmd === "/daily_now") {
-    const digest = await buildDailyDigestMessage();
-    await sendTelegramMessage(chatId, digest);
+    await sendTypingIndicator(chatId);
+    after(async () => {
+      const digest = await buildDailyDigestMessage();
+      await sendTelegramMessage(chatId, digest);
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -300,29 +325,35 @@ export async function POST(req: NextRequest) {
       await sendTelegramMessage(chatId, "اكتب اسم المنتج أو الفكرة بعد الأمر، مثال:\n/campaign مضرب بادل بابولات Technical Viper");
       return NextResponse.json({ ok: true });
     }
-    try {
-      const pack = await generateCampaignPack(topic);
-      await sendTelegramMessage(chatId, `🎬 حزمة الحملة التسويقية (${pack.provider}):\n\n${pack.text}`);
-    } catch (err) {
-      await sendTelegramMessage(
-        chatId,
-        `❌ تعذر تجهيز الحملة: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    await sendTypingIndicator(chatId);
+    after(async () => {
+      try {
+        const pack = await generateCampaignPack(topic);
+        await sendTelegramMessage(chatId, `🎬 حزمة الحملة التسويقية (${pack.provider}):\n\n${pack.text}`);
+      } catch (err) {
+        await sendTelegramMessage(
+          chatId,
+          `❌ تعذر تجهيز الحملة: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    });
     return NextResponse.json({ ok: true });
   }
 
   if (cmd.startsWith("/spy ")) {
     const targetUrl = cmd.slice("/spy ".length).trim();
-    try {
-      const analysis = await analyzeCompetitorUrl(targetUrl);
-      await sendTelegramMessage(chatId, `🕵️‍♂️ تحليل المنافس (${analysis.provider}):\n\n${analysis.text}`);
-    } catch (err) {
-      await sendTelegramMessage(
-        chatId,
-        `❌ تعذر تحليل الرابط: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    await sendTypingIndicator(chatId);
+    after(async () => {
+      try {
+        const analysis = await analyzeCompetitorUrl(targetUrl);
+        await sendTelegramMessage(chatId, `🕵️‍♂️ تحليل المنافس (${analysis.provider}):\n\n${analysis.text}`);
+      } catch (err) {
+        await sendTelegramMessage(
+          chatId,
+          `❌ تعذر تحليل الرابط: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -333,43 +364,47 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    const db = getSupabaseAdmin();
-    try {
-      const result = await runCustomerServiceAgent({
-        channel: "sim",
-        senderId: "sim_user_1",
-        customerName: "عميل تجريبي",
-        messageText: simText,
-      });
-
-      const taskId = `cs_${Date.now()}`;
-      if (db) {
-        await db.from("ops_pending_approvals").insert({
-          id: taskId,
-          task_type: "send_customer_reply",
-          status: "pending",
-          payload: {
-            channel: "sim",
-            sender_id: "sim_user_1",
-            customer_name: "عميل تجريبي",
-            customer_text: simText,
-            proposed_reply: result.reply,
-          },
+    // نرد على تليجرام فوراً بـ 200 OK ونخلي الموديل يفكر براحته في الخلفية بدون Timeout
+    await sendTypingIndicator(chatId);
+    after(async () => {
+      const db = getSupabaseAdmin();
+      try {
+        const result = await runCustomerServiceAgent({
+          channel: "sim",
+          senderId: "sim_user_1",
+          customerName: "عميل تجريبي",
+          messageText: simText,
         });
-      }
 
-      const toolsInfo = result.toolsUsed.length > 0 ? result.toolsUsed.join(", ") : "بدون أدوات";
-      await sendTelegramMessage(
-        chatId,
-        `🧪 محاكاة عميل:\n"${simText}"\n\n🤖 الرد المقترح (${result.provider} | النية: ${result.intent} | أدوات: ${toolsInfo}):\n${result.reply}`,
-        approvalKeyboard(taskId)
-      );
-    } catch (err) {
-      await sendTelegramMessage(
-        chatId,
-        `❌ خطأ في وكيل خدمة العملاء: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+        const taskId = `cs_${Date.now()}`;
+        if (db) {
+          await db.from("ops_pending_approvals").insert({
+            id: taskId,
+            task_type: "send_customer_reply",
+            status: "pending",
+            payload: {
+              channel: "sim",
+              sender_id: "sim_user_1",
+              customer_name: "عميل تجريبي",
+              customer_text: simText,
+              proposed_reply: result.reply,
+            },
+          });
+        }
+
+        const toolsInfo = result.toolsUsed.length > 0 ? result.toolsUsed.join(", ") : "بدون أدوات";
+        await sendTelegramMessage(
+          chatId,
+          `🧪 محاكاة عميل:\n"${simText}"\n\n🤖 الرد المقترح (${result.provider} | النية: ${result.intent} | أدوات: ${toolsInfo}):\n${result.reply}`,
+          approvalKeyboard(taskId)
+        );
+      } catch (err) {
+        await sendTelegramMessage(
+          chatId,
+          `❌ خطأ في وكيل خدمة العملاء: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    });
     return NextResponse.json({ ok: true });
   }
 
@@ -634,25 +669,27 @@ export async function POST(req: NextRequest) {
   }
 
   if (cmd === "/check") {
-    const results = await checkAllSites();
-    const cards = results.map((r) => {
-      const icon = !r.ok ? "🚨" : r.warnings.length > 0 ? "⚠️" : "✅";
-      const warnText = r.warnings.length > 0 ? `\n   ملاحظات: ${r.warnings.join(" | ")}` : "";
-      const errText = r.error ? `\n   الخطأ: ${r.error}` : "";
-      return [
-        `${icon} ${r.site.name}`,
-        `   الحالة: HTTP ${r.status} | السرعة: ${r.latencyMs}ms (${r.speedGrade})`,
-        `   الكاش: ${r.vercelCache} | الحجم: ${r.sizeKb} KB`,
-        `   العنوان: ${r.title}${warnText}${errText}`,
-      ].join("\n");
+    await sendTypingIndicator(chatId);
+    after(async () => {
+      const results = await checkAllSites();
+      const cards = results.map((r) => {
+        const icon = !r.ok ? "🚨" : r.warnings.length > 0 ? "⚠️" : "✅";
+        const warnText = r.warnings.length > 0 ? `\n   ملاحظات: ${r.warnings.join(" | ")}` : "";
+        const errText = r.error ? `\n   الخطأ: ${r.error}` : "";
+        return [
+          `${icon} ${r.site.name}`,
+          `   الحالة: HTTP ${r.status} | السرعة: ${r.latencyMs}ms (${r.speedGrade})`,
+          `   الكاش: ${r.vercelCache} | الحجم: ${r.sizeKb} KB`,
+          `   العنوان: ${r.title}${warnText}${errText}`,
+        ].join("\n");
+      });
+      await sendTelegramMessage(chatId, `🔎 تقرير الفحص العميق الآن:\n\n${cards.join("\n\n")}`);
     });
-
-    await sendTelegramMessage(chatId, `🔎 تقرير الفحص العميق الآن:\n\n${cards.join("\n\n")}`);
     return NextResponse.json({ ok: true });
   }
 
   if (cmd === "/test_gemini") {
-    const candidates = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-pro-latest"];
+    const candidates = ["gemini-3.5-flash-lite", "gemini-pro-latest"];
     const report: string[] = [];
     for (const model of candidates) {
       try {
@@ -681,7 +718,7 @@ export async function POST(req: NextRequest) {
 
     await sendTelegramMessage(
       chatId,
-      `📊 حالة غرفة العمليات (V5.2 — Skills + Multi-Provider):
+      `📊 حالة غرفة العمليات (V5.3 — Deep Thinking + Usage):
 • Ace Gear DB: ${db}
 • أمان InstaPay: ${bank}
 • الشحن: ${ship}
@@ -696,19 +733,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  try {
-    const ai = await routeAI(
-      "chat_complex",
-      "أنت المايسترو التنفيذي لنظام AI Commerce OS الخاص بمتجر Ace Gear Store. ممنوع تأليف أي أرقام مبيعات أو مخزون. وجّه المستخدم للأوامر (/stock، /orders، /report، /campaign، /spy، /sim_customer). رد بلهجة مصرية مهذبة ومختصرة بدون رموز ماركداون.",
-      userText
-    );
-    await sendTelegramMessage(chatId, `🤖 (${ai.provider}):\n\n${ai.text}`);
-  } catch (err) {
-    await sendTelegramMessage(
-      chatId,
-      `⚠️ حصل خطأ أثناء الاتصال بالنماذج: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
+  await sendTypingIndicator(chatId);
+  after(async () => {
+    try {
+      const ai = await routeAI(
+        "chat_complex",
+        "أنت المايسترو التنفيذي لنظام AI Commerce OS الخاص بمتجر Ace Gear Store. ممنوع تأليف أي أرقام مبيعات أو مخزون. وجّه المستخدم للأوامر (/stock، /orders، /report، /usage، /campaign، /spy، /sim_customer). رد بلهجة مصرية مهذبة ومختصرة بدون رموز ماركداون.",
+        userText
+      );
+      await sendTelegramMessage(chatId, `🤖 (${ai.provider}):\n\n${ai.text}`);
+    } catch (err) {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ حصل خطأ أثناء الاتصال بالنماذج: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  });
 
   return NextResponse.json({ ok: true });
 }

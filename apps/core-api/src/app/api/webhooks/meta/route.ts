@@ -5,6 +5,7 @@ import { sendMetaReply, verifyMetaSignature, type ChannelType } from "@/lib/meta
 import { approvalKeyboard, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 interface NormalizedIncoming {
   channel: ChannelType;

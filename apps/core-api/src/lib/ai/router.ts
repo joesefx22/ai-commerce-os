@@ -35,7 +35,7 @@ interface GeminiModelItem {
 }
 
 export async function callGemini(model: string, system: string, user: string): Promise<string> {
-  return callGoogleAI({ model, role: "diagnostic", system, user, timeoutMs: 14000 });
+  return callGoogleAI({ model, role: "diagnostic", system, user, timeoutMs: 25000 });
 }
 
 export async function listGeminiModels(): Promise<string[]> {
@@ -44,7 +44,7 @@ export async function listGeminiModels(): Promise<string[]> {
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { signal: AbortSignal.timeout(8000) }
+      { signal: AbortSignal.timeout(10000) }
     );
     if (!res.ok) return [];
     const data = await res.json();
@@ -64,7 +64,7 @@ function makeOpenAIStep(
   role: string,
   system: string,
   user: string,
-  timeoutMs = 14000,
+  timeoutMs = 28000,
   temperature = 0.3
 ): RouteStep {
   return {
@@ -93,7 +93,7 @@ function makeGoogleStep(
   role: string,
   system: string,
   user: string,
-  timeoutMs = 14000,
+  timeoutMs = 25000,
   temperature = 0.25
 ): RouteStep {
   return {
@@ -119,44 +119,48 @@ export async function routeAI(
   const cfg = getModelConfig();
   const safeUser = user.length > 10000 ? user.slice(0, 10000) + "\n...[تم اختصار النص]" : user;
   const resolved = resolveRole(role);
-  const t = options?.timeoutMs ?? 14000;
+  const t = options?.timeoutMs ?? 28000;
 
   const plans: Record<Exclude<ModelRole, ModelTier>, RouteStep[]> = {
+    // التصنيف السريع: Groq Qwen 3.8 (200ms) -> GPT-OSS 20B -> Google Flash-Lite
     classify: [
-      makeOpenAIStep("nvidia", cfg.nvidiaClassifier, "classify", system, safeUser, 6000, 0.05),
-      makeOpenAIStep("groq", cfg.groqFast, "classify", system, safeUser, 6000, 0.05),
-      makeGoogleStep(cfg.geminiFast, "classify", system, safeUser, 7000, 0.05),
+      makeOpenAIStep("groq", cfg.groqPrimary, "classify", system, safeUser, 8000, 0.05),
+      makeOpenAIStep("groq", cfg.groqFast, "classify", system, safeUser, 8000, 0.05),
+      makeGoogleStep(cfg.geminiFast, "classify", system, safeUser, 10000, 0.05),
     ],
+    // الردود اليومية: أولوية الكفاءة العالية مع مهل مريحة
     chat_primary: [
-      makeOpenAIStep("groq", cfg.groqPrimary, "chat_primary", system, safeUser, t, 0.3),
       makeOpenAIStep("nvidia", cfg.nvidiaQwen, "chat_primary", system, safeUser, t, 0.3),
-      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "chat_primary", system, safeUser, t, 0.3),
-      makeGoogleStep(cfg.geminiFast, "chat_primary", system, safeUser, t, 0.3),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "chat_primary", system, safeUser, 22000, 0.3),
+      makeOpenAIStep("groq", cfg.groqPrimary, "chat_primary", system, safeUser, 18000, 0.3),
+      makeGoogleStep(cfg.geminiFast, "chat_primary", system, safeUser, 18000, 0.3),
     ],
+    // المهام المعقدة وأوامر 7oksha
     chat_complex: [
-      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "chat_complex", system, safeUser, t, 0.35),
-      makeOpenAIStep("groq", cfg.groqSmart, "chat_complex", system, safeUser, t, 0.35),
-      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "chat_complex", system, safeUser, t, 0.35),
-      makeGoogleStep(cfg.geminiFast, "chat_complex", system, safeUser, t, 0.35),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "chat_complex", system, safeUser, Math.max(t, 32000), 0.35),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "chat_complex", system, safeUser, 25000, 0.35),
+      makeOpenAIStep("groq", cfg.groqSmart, "chat_complex", system, safeUser, 20000, 0.35),
+      makeGoogleStep(cfg.geminiFast, "chat_complex", system, safeUser, 20000, 0.35),
     ],
     agent_tools: [
-      makeOpenAIStep("groq", cfg.groqPrimary, "agent_tools", system, safeUser, t, 0.2),
-      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "agent_tools", system, safeUser, t, 0.2),
       makeOpenAIStep("nvidia", cfg.nvidiaQwen, "agent_tools", system, safeUser, t, 0.2),
-      makeGoogleStep(cfg.geminiFast, "agent_tools", system, safeUser, t, 0.2),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "agent_tools", system, safeUser, 24000, 0.2),
+      makeOpenAIStep("groq", cfg.groqSmart, "agent_tools", system, safeUser, 18000, 0.2),
+      makeGoogleStep(cfg.geminiFast, "agent_tools", system, safeUser, 18000, 0.2),
     ],
+    // التسويق والهوكس والمنافسين (راحة كاملة في التفكير حتى 35 ثانية)
     marketing: [
-      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "marketing", system, safeUser, Math.max(t, 18000), 0.5),
-      makeOpenAIStep("groq", cfg.groqSmart, "marketing", system, safeUser, Math.max(t, 15000), 0.5),
-      makeOpenAIStep("groq", cfg.groqPrimary, "marketing", system, safeUser, Math.max(t, 15000), 0.5),
-      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "marketing", system, safeUser, Math.max(t, 18000), 0.5),
-      makeGoogleStep(cfg.geminiFast, "marketing", system, safeUser, 15000, 0.5),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "marketing", system, safeUser, Math.max(t, 35000), 0.5),
+      makeOpenAIStep("groq", cfg.groqSmart, "marketing", system, safeUser, 25000, 0.5),
+      makeOpenAIStep("nvidia", cfg.nvidiaAgent, "marketing", system, safeUser, 25000, 0.5),
+      makeOpenAIStep("groq", cfg.groqPrimary, "marketing", system, safeUser, 20000, 0.5),
+      makeGoogleStep(cfg.geminiFast, "marketing", system, safeUser, 20000, 0.5),
     ],
     heavy_analysis: [
-      makeOpenAIStep("nvidia", cfg.nvidiaUltra, "heavy_analysis", system, safeUser, Math.max(t, 35000), 0.25),
-      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "heavy_analysis", system, safeUser, 20000, 0.25),
-      makeOpenAIStep("groq", cfg.groqSmart, "heavy_analysis", system, safeUser, 18000, 0.25),
-      makeGoogleStep(cfg.geminiPro, "heavy_analysis", system, safeUser, 20000, 0.25),
+      makeOpenAIStep("nvidia", cfg.nvidiaUltra, "heavy_analysis", system, safeUser, Math.max(t, 45000), 0.25),
+      makeOpenAIStep("nvidia", cfg.nvidiaQwen, "heavy_analysis", system, safeUser, 35000, 0.25),
+      makeOpenAIStep("groq", cfg.groqSmart, "heavy_analysis", system, safeUser, 25000, 0.25),
+      makeGoogleStep(cfg.geminiPro, "heavy_analysis", system, safeUser, 25000, 0.25),
     ],
   };
 
@@ -202,7 +206,7 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
           ],
           generationConfig: { temperature: 0 },
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(25000),
       });
 
       if (res.ok) {
@@ -235,7 +239,7 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
     method: "POST",
     headers: { Authorization: `Bearer ${groqKey}` },
     body: form,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(25000),
   });
 
   if (!res.ok) throw new Error(`Whisper HTTP ${res.status}: ${await res.text()}`);
@@ -252,7 +256,7 @@ export async function transcribeVoice(audioBuffer: ArrayBuffer): Promise<string>
 
 export function getProvidersStatusSummary(): string {
   const flag = (p: ProviderId) => (getProviderKey(p) ? "✅" : "⏳");
-  return `Groq ${flag("groq")} | NIM ${flag("nvidia")} | Google ${flag("gemini")}`;
+  return `NIM ${flag("nvidia")} | Groq ${flag("groq")} | Google ${flag("gemini")}`;
 }
 
 export async function runModelsDiagnostic(): Promise<string> {
@@ -270,7 +274,6 @@ export async function runModelsDiagnostic(): Promise<string> {
     }
     const started = Date.now();
     try {
-      // استخدام maxTokens=400 عشان موديلات التفكير تخلص تفكيرها وتطبع الكلمة الفعلية
       const res = await callOpenAICompat({
         provider,
         model,
@@ -278,7 +281,7 @@ export async function runModelsDiagnostic(): Promise<string> {
         messages: [{ role: "user", content: "اكتب كلمة واحدة فقط بدون شرح: شغال" }],
         temperature: 0,
         maxTokens: 400,
-        timeoutMs: 14000,
+        timeoutMs: 25000,
       });
       lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${res.text.slice(0, 30) || "(رد فارغ)"}`);
     } catch (err) {
@@ -300,7 +303,7 @@ export async function runModelsDiagnostic(): Promise<string> {
         system: "رد بكلمة واحدة فقط.",
         user: "اكتب كلمة: شغال",
         temperature: 0,
-        timeoutMs: 12000,
+        timeoutMs: 20000,
       });
       lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${text.slice(0, 30)}`);
     } catch (err) {
@@ -310,11 +313,11 @@ export async function runModelsDiagnostic(): Promise<string> {
   };
 
   await Promise.all([
-    testOpenAI("Groq Qwen 3.8", "groq", cfg.groqPrimary),
-    testOpenAI("Groq GPT-OSS 120B", "groq", cfg.groqSmart),
-    testOpenAI("NVIDIA Qwen 4", "nvidia", cfg.nvidiaQwen),
+    testOpenAI("NVIDIA Qwen 4 (الأساسي)", "nvidia", cfg.nvidiaQwen),
     testOpenAI("NVIDIA Agent VL 120B", "nvidia", cfg.nvidiaAgent),
-    testOpenAI("NVIDIA Bolt Classifier", "nvidia", cfg.nvidiaClassifier),
+    testOpenAI("Groq Qwen 3.8 (التصنيف)", "groq", cfg.groqPrimary),
+    testOpenAI("Groq GPT-OSS 120B", "groq", cfg.groqSmart),
+    testOpenAI("Groq GPT-OSS 20B", "groq", cfg.groqFast),
     testGoogle("Google Flash-Lite (Voice)", cfg.geminiVoice),
   ]);
 
@@ -323,9 +326,5 @@ export async function runModelsDiagnostic(): Promise<string> {
     listOpenAICompatModels("groq"),
   ]);
 
-  let extra = "";
-  if (nimList.length > 0) extra += `\n\n📋 NVIDIA NIM (${nimList.length} موديل متاح)`;
-  if (groqList.length > 0) extra += `\n📋 Groq (${groqList.length} موديل متاح)`;
-
-  return `🔬 فحص التشكيلة النهائية لـ 7oksha:\n\n${lines.join("\n")}${extra}\n\nابعت /usage عشان تشوف تفاصيل الحدود ونسبة استهلاكك!`;
+  return `🔬 فحص التشكيلة النهائية لـ 7oksha (بدون timeout متسرع):\n\n${lines.join("\n")}\n\n📋 المتاح: NVIDIA NIM (${nimList.length}) | Groq (${groqList.length})\nابعت /usage لمتابعة الحدود والاستهلاك اللحظي.`;
 }

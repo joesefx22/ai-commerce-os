@@ -23,7 +23,7 @@ async function callEvalEndpoint(sc) {
           message: sc.message,
           history: sc.history || [],
         }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(62000),
       });
 
       const data = await res.json();

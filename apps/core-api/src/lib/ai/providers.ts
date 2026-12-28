@@ -22,25 +22,24 @@ export const PROVIDER_ENDPOINTS = {
 
 export function getModelConfig() {
   return {
-    // Groq (مجاني وشغال: qwen3.8-27b + gpt-oss-120b + gpt-oss-20b + whisper-large-v3)
+    // NVIDIA NIM (الأقوى في الجودة والرد البشري والأدوات)
+    nvidiaQwen: process.env.NVIDIA_QWEN_MODEL?.trim() || "qwen/qwen4-35b-a3b",
+    nvidiaAgent: process.env.NVIDIA_AGENT_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    nvidiaFast: process.env.NVIDIA_FAST_MODEL?.trim() || "nvidia/nemotron-3.5-lightning-30b-a3b",
+    nvidiaUltra: process.env.NVIDIA_ULTRA_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b",
+
+    // Groq (سرعة صاروخية للتصنيف + احتياطي قوي جداً)
     groqPrimary: process.env.GROQ_PRIMARY_MODEL?.trim() || "qwen/qwen3.8-27b",
     groqSmart: process.env.GROQ_SMART_MODEL?.trim() || "openai/gpt-oss-120b",
     groqFast: process.env.GROQ_FAST_MODEL?.trim() || "openai/gpt-oss-20b",
     groqWhisper: process.env.GROQ_WHISPER_MODEL?.trim() || "whisper-large-v3",
 
-    // NVIDIA NIM (مجاني وشغال: qwen4-35b-a3b + nemotron super-vl + bolt-e4b + lightning + ultra-550b)
-    nvidiaQwen: process.env.NVIDIA_QWEN_MODEL?.trim() || "qwen/qwen4-35b-a3b",
-    nvidiaAgent: process.env.NVIDIA_AGENT_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    nvidiaClassifier: process.env.NVIDIA_CLASSIFIER_MODEL?.trim() || "nvidia/nemotron-3.5-bolt-e4b",
-    nvidiaFast: process.env.NVIDIA_FAST_MODEL?.trim() || "nvidia/nemotron-3.5-lightning-30b-a3b",
-    nvidiaUltra: process.env.NVIDIA_ULTRA_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b",
-
-    // Google AI Studio (مخصص للفويس نوتس + احتياطي طوارئ)
+    // Google AI Studio (الفويس نوتس + احتياطي طوارئ)
     geminiVoice: process.env.GEMINI_VOICE_MODEL?.trim() || "gemini-3.5-flash-lite",
     geminiFast: process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite",
     geminiPro: process.env.GEMINI_PRO_MODEL?.trim() || "gemini-pro-latest",
 
-    // Mistral (معطّل افتراضياً بسبب HTTP 402 إلا لو فعّلت MISTRAL_ENABLED=true)
+    // Mistral (معطّل افتراضياً بسبب 402)
     mistralFallback: process.env.MISTRAL_FALLBACK_MODEL?.trim() || "mistral-small-latest",
   };
 }
@@ -102,7 +101,7 @@ export async function callOpenAICompat(params: {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(params.timeoutMs ?? 14000),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 30000),
     });
 
     const limitReq = parseHeaderInt(res.headers.get("x-ratelimit-limit-requests"));
@@ -187,7 +186,7 @@ export async function callGoogleAI(params: {
       contents: [{ role: "user", parts: [{ text: params.user }] }],
       generationConfig: { temperature: params.temperature ?? 0.25 },
     }),
-    signal: AbortSignal.timeout(params.timeoutMs ?? 14000),
+    signal: AbortSignal.timeout(params.timeoutMs ?? 25000),
   });
 
   if (!res.ok) {
@@ -228,7 +227,7 @@ export async function listOpenAICompatModels(
   try {
     const res = await fetch(`${PROVIDER_ENDPOINTS[provider]}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) return [];
     const data = await res.json();
