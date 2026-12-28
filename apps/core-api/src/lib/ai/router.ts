@@ -281,7 +281,7 @@ export async function runModelsDiagnostic(): Promise<string> {
         messages: [{ role: "user", content: "اكتب كلمة واحدة فقط بدون شرح: شغال" }],
         temperature: 0,
         maxTokens: 400,
-        timeoutMs: 25000,
+        timeoutMs: 40000,
       });
       lines.push(`✅ ${label} (${model}) — ${Date.now() - started}ms: ${res.text.slice(0, 30) || "(رد فارغ)"}`);
     } catch (err) {
@@ -313,7 +313,7 @@ export async function runModelsDiagnostic(): Promise<string> {
   };
 
   await Promise.all([
-    testOpenAI("NVIDIA Qwen 4 (الأساسي)", "nvidia", cfg.nvidiaQwen),
+    testOpenAI("NVIDIA Qwen 4 (التسويق)", "nvidia", cfg.nvidiaQwen),
     testOpenAI("NVIDIA Agent VL 120B", "nvidia", cfg.nvidiaAgent),
     testOpenAI("Groq Qwen 3.8 (التصنيف)", "groq", cfg.groqPrimary),
     testOpenAI("Groq GPT-OSS 120B", "groq", cfg.groqSmart),

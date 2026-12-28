@@ -397,14 +397,24 @@ export async function runCustomerServiceAgent(params: {
     intent: cls.intent,
   };
 
-  // ترتيب أولوية الكفاءة العالية مع مهلة تفكير مريحة (28 ثانية للأساسي + احتياطيات سريعة)
-  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = [
-    { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 28000 }) },
-    { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 20000 }) },
-    { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 16000 }) },
-    { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 14000 }) },
-    { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 16000 }) },
-  ];
+  const isComplex = cls.intent === "complaint" || cls.intent === "sales_haggle" || cls.frustrated;
+
+  // الصف الأول: الموديلات المثبت ثباتها وسرعتها وكفاءتها العالية، مع qwen4 كاحتياطي بمهلة مريحة
+  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = isComplex
+    ? [
+        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 22000 }) },
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 25000 }) },
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 35000 }) },
+        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 18000 }) },
+        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 20000 }) },
+      ]
+    : [
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 22000 }) },
+        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 18000 }) },
+        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 20000 }) },
+        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 35000 }) },
+        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 20000 }) },
+      ];
 
   const runnable = candidates.filter((c) => Boolean(getProviderKey(c.provider)));
   const errors: string[] = [];
