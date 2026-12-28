@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callGemini, listGeminiModels, routeAI, transcribeVoice } from "@/lib/ai/router";
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
+import { createPrepaidShipment } from "@/lib/shipping/bosta";
 import { checkAllSites, MONITORED_SITES } from "@/lib/sites";
 import {
   answerCallbackQuery,
@@ -44,18 +45,89 @@ export async function POST(req: NextRequest) {
   const update = await req.json();
   const adminId = String(process.env.ADMIN_CHAT_ID || "");
 
+  // 1) تنفيذ فعلي عند ضغط أزرار الموافقة / التعديل / الإلغاء
   if (update.callback_query) {
     const cb = update.callback_query;
     const chatId = String(cb.message?.chat?.id || "");
     if (chatId !== adminId) return NextResponse.json({ ok: true });
 
     const [action, taskId] = String(cb.data || "").split(":");
-    await answerCallbackQuery(cb.id, "تم تسجيل قرارك");
+    await answerCallbackQuery(cb.id, "جارٍ التنفيذ...");
+
+    const db = getSupabaseAdmin();
+    if (db && taskId) {
+      const { data: approval } = await db
+        .from("ops_pending_approvals")
+        .select("*")
+        .eq("id", taskId)
+        .eq("status", "pending")
+        .maybeSingle();
+
+      if (approval && approval.task_type === "confirm_instapay") {
+        if (action === "approve") {
+          const p = approval.payload as {
+            order_id: number;
+            reference_id: string;
+            amount_minor: number;
+            customer_name: string;
+          };
+
+          const { data: confirmed, error: rpcErr } = await db.rpc("confirm_instapay_order_atomic", {
+            p_order_id: p.order_id,
+            p_reference_id: p.reference_id,
+            p_amount_minor: p.amount_minor,
+          });
+
+          if (rpcErr) {
+            await sendTelegramMessage(chatId, `❌ فشل تأكيد الطلب #${p.order_id}: ${rpcErr.message}`);
+            return NextResponse.json({ ok: true });
+          }
+
+          let shipMsg = "";
+          try {
+            const ship = await createPrepaidShipment({
+              orderId: p.order_id,
+              customerName: confirmed.customer_name,
+              customerPhone: confirmed.customer_phone,
+              shippingAddress: confirmed.shipping_address,
+            });
+            shipMsg = ship.note;
+          } catch (e) {
+            shipMsg = `⚠️ خطأ شحن: ${e instanceof Error ? e.message : String(e)}`;
+          }
+
+          await db
+            .from("ops_pending_approvals")
+            .update({ status: "approved", resolved_at: new Date().toISOString() })
+            .eq("id", taskId);
+
+          await db
+            .from("ops_bank_transactions")
+            .update({ status: "matched", matched_order_id: p.order_id })
+            .eq("reference_id", p.reference_id);
+
+          await sendTelegramMessage(
+            chatId,
+            `✅ تم اعتماد الطلب #${p.order_id} (${p.customer_name}) بمبلغ ${formatEgpFromMinor(p.amount_minor)} ج.م!\n• الشحن: ${shipMsg}`
+          );
+          return NextResponse.json({ ok: true });
+        }
+
+        if (action === "cancel") {
+          await db
+            .from("ops_pending_approvals")
+            .update({ status: "cancelled", resolved_at: new Date().toISOString() })
+            .eq("id", taskId);
+          await sendTelegramMessage(chatId, `❌ تم رفض وإلغاء المهمة (${taskId}) ولم يتم شحن الطلب.`);
+          return NextResponse.json({ ok: true });
+        }
+      }
+    }
 
     const replies: Record<string, string> = {
-      approve: `✅ تم اعتماد المهمة (${taskId}) وجارٍ التنفيذ.`,
+      approve: `✅ تم اعتماد المهمة (${taskId}).`,
       edit: `✏️ اكتب التعديل المطلوب للمهمة (${taskId}) في الرسالة الجاية (نص أو فويس نوت).`,
-      cancel: `❌ تم إلغاء المهمة (${taskId}) وإيقاف التنفيذ التلقائي.`,
+      cancel: `❌ تم إلغاء المهمة (${taskId}).`,
     };
     await sendTelegramMessage(chatId, replies[action] || "تم الاستلام.");
     return NextResponse.json({ ok: true });
@@ -88,34 +160,71 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  // توحيد الأوامر لو فيها @اسم_البوت
   const cmd = userText.replace(/^(\/[a-z_]+)@\w+/i, "$1");
 
   if (cmd === "/start") {
     await sendTelegramMessage(
       chatId,
-      `أهلاً بك في غرفة عمليات Ace Gear Store 🚀 (الإصدار 2.0 — متصل بالداتابيز)
+      `أهلاً بك في غرفة عمليات Ace Gear Store 🚀 (الإصدار 3.0 — الدفع والشحن الآمن)
 
-أوامر المتجر الحقيقية (Supabase Live):
-• /db — فحص الاتصال بقاعدة بيانات Ace Gear
+أوامر المتجر والعمليات:
 • /stock — جرد المنتجات والمقاسات الحقيقية
 • /orders — أحدث الطلبات ومبالغ InstaPay الفريدة
 • /report — التقرير المالي والتشغيلي الكامل
-• /expense 250 ads إعلان فيسبوك — تسجيل مصروف جديد
+• /expense 250 ads وصف — تسجيل مصروف جديد
+• /set_bank 1234 15000 — ضبط آخر 4 أرقام ورصيد البنك لدرع الأمان
 
-أوامر المواقع والنماذج:
+أوامر المواقع والنظام:
 • /check — فحص حي لسرعة وحالة مواقعك
-• /sites — قائمة المواقع المراقبة
-• /test_gemini — فحص موديلات Gemini
+• /db — فحص الاتصال بقاعدة البيانات
 • /status — حالة النظام والمفاتيح`
     );
+    return NextResponse.json({ ok: true });
+  }
+
+  if (cmd.startsWith("/set_bank ")) {
+    const db = getSupabaseAdmin();
+    if (!db) {
+      await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
+      return NextResponse.json({ ok: true });
+    }
+    const parts = cmd.trim().split(/\s+/);
+    const last4 = parts[1] || "";
+    const balEgp = Number(parts[2]);
+
+    if (!/^\d{4}$/.test(last4) || !Number.isFinite(balEgp) || balEgp < 0) {
+      await sendTelegramMessage(
+        chatId,
+        "صيغة الأمر الصحيحة:\n/set_bank آخر4أرقام الرصيد_الحالي\nمثال: /set_bank 4821 15000.50"
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    const balMinor = Math.round(balEgp * 100);
+    const { error } = await db
+      .from("ops_bank_account_state")
+      .upsert({
+        id: 1,
+        account_last4: last4,
+        last_known_balance_minor: balMinor,
+        updated_at: new Date().toISOString(),
+      });
+
+    if (error) {
+      await sendTelegramMessage(chatId, `❌ فشل حفظ بيانات درع الأمان: ${error.message}`);
+    } else {
+      await sendTelegramMessage(
+        chatId,
+        `🛡️ تم تفعيل درع الأمان البنكي!\n• آخر 4 أرقام للحساب: ****${last4}\n• الرصيد المرجعي الحالي: ${formatEgpFromMinor(balMinor)} ج.م\n\nأي إشعار برصيد لا يساوي (الرصيد السابق + التحويل) سيتم رفضه فوراً كمحاولة احتيال.`
+      );
+    }
     return NextResponse.json({ ok: true });
   }
 
   if (cmd === "/db") {
     const db = getSupabaseAdmin();
     if (!db) {
-      await sendTelegramMessage(chatId, "❌ مفاتيح SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY مش موجودة في Vercel لسه.");
+      await sendTelegramMessage(chatId, "❌ مفاتيح Supabase غير مضافة.");
       return NextResponse.json({ ok: true });
     }
     const [dashRes, invRes] = await Promise.all([
@@ -123,11 +232,11 @@ export async function POST(req: NextRequest) {
       db.from("v_ops_inventory").select("sku", { count: "exact", head: true }),
     ]);
     if (dashRes.error) {
-      await sendTelegramMessage(chatId, `❌ خطأ اتصال بقاعدة بيانات Ace Gear:\n${dashRes.error.message}`);
+      await sendTelegramMessage(chatId, `❌ خطأ اتصال: ${dashRes.error.message}`);
     } else {
       await sendTelegramMessage(
         chatId,
-        `✅ متصل مباشرة بقاعدة بيانات Ace Gear Store الحقيقية!\n• وحدات/مقاسات الكتالوج المنشورة: ${invRes.count ?? 0}\n• طلبات بانتظار التأكيد: ${dashRes.data.pending_orders}\n• طلبات InstaPay معلقة: ${dashRes.data.pending_instapay_orders}`
+        `✅ متصل بقاعدة بيانات Ace Gear Store الحقيقية!\n• وحدات الكتالوج المنشورة: ${invRes.count ?? 0}\n• طلبات بانتظار التأكيد: ${dashRes.data.pending_orders}\n• طلبات InstaPay معلقة: ${dashRes.data.pending_instapay_orders}`
       );
     }
     return NextResponse.json({ ok: true });
@@ -136,17 +245,17 @@ export async function POST(req: NextRequest) {
   if (cmd === "/stock") {
     const db = getSupabaseAdmin();
     if (!db) {
-      await sendTelegramMessage(chatId, "❌ قاعدة بيانات Ace Gear غير مربوطة في Vercel.");
+      await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
       return NextResponse.json({ ok: true });
     }
     const { data, error } = await db.from("v_ops_inventory").select("*").limit(25);
     if (error) {
-      await sendTelegramMessage(chatId, `❌ خطأ في قراءة المخزون: ${error.message}`);
+      await sendTelegramMessage(chatId, `❌ خطأ: ${error.message}`);
       return NextResponse.json({ ok: true });
     }
     const rows = (data || []) as AceInventoryRow[];
     if (rows.length === 0) {
-      await sendTelegramMessage(chatId, "📦 لا توجد منتجات منشورة في Ace Gear حالياً.");
+      await sendTelegramMessage(chatId, "📦 لا توجد منتجات منشورة حالياً.");
       return NextResponse.json({ ok: true });
     }
     const lines = rows.map((r) => {
@@ -160,17 +269,17 @@ export async function POST(req: NextRequest) {
   if (cmd === "/orders") {
     const db = getSupabaseAdmin();
     if (!db) {
-      await sendTelegramMessage(chatId, "❌ قاعدة بيانات Ace Gear غير مربوطة في Vercel.");
+      await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
       return NextResponse.json({ ok: true });
     }
     const { data, error } = await db.from("v_ops_recent_orders").select("*").limit(8);
     if (error) {
-      await sendTelegramMessage(chatId, `❌ خطأ في قراءة الطلبات: ${error.message}`);
+      await sendTelegramMessage(chatId, `❌ خطأ: ${error.message}`);
       return NextResponse.json({ ok: true });
     }
     const rows = (data || []) as AceOrderRow[];
     if (rows.length === 0) {
-      await sendTelegramMessage(chatId, "🧾 لا توجد طلبات مسجلة في Ace Gear حتى الآن (0 طلبات).");
+      await sendTelegramMessage(chatId, "🧾 لا توجد طلبات مسجلة حتى الآن (0 طلبات).");
       return NextResponse.json({ ok: true });
     }
     const lines = rows.map((o) => {
@@ -184,12 +293,12 @@ export async function POST(req: NextRequest) {
   if (cmd === "/report") {
     const db = getSupabaseAdmin();
     if (!db) {
-      await sendTelegramMessage(chatId, "❌ قاعدة بيانات Ace Gear غير مربوطة في Vercel.");
+      await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
       return NextResponse.json({ ok: true });
     }
     const { data: d, error } = await db.from("v_ops_dashboard").select("*").single();
     if (error) {
-      await sendTelegramMessage(chatId, `❌ خطأ في التقرير: ${error.message}`);
+      await sendTelegramMessage(chatId, `❌ خطأ: ${error.message}`);
       return NextResponse.json({ ok: true });
     }
     const potentialProfit = Math.max(0, Number(d.inventory_retail_minor) - Number(d.inventory_cost_minor));
@@ -220,7 +329,7 @@ export async function POST(req: NextRequest) {
   if (cmd.startsWith("/expense ")) {
     const db = getSupabaseAdmin();
     if (!db) {
-      await sendTelegramMessage(chatId, "❌ قاعدة بيانات Ace Gear غير مربوطة في Vercel.");
+      await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
       return NextResponse.json({ ok: true });
     }
     const parts = cmd.trim().split(/\s+/);
@@ -232,24 +341,21 @@ export async function POST(req: NextRequest) {
     if (!Number.isFinite(amountEgp) || amountEgp <= 0 || !allowed.includes(category)) {
       await sendTelegramMessage(
         chatId,
-        "صيغة الأمر الصحيحة:\n/expense المبلغ التصنيف الوصف\nمثال: /expense 350 ads حملة ريلز بادل\nالتصنيفات: ads | packaging | shipping_loss | operations | other"
+        "صيغة الأمر الصحيحة:\n/expense المبلغ التصنيف الوصف\nمثال: /expense 350 ads حملة ريلز بادل"
       );
       return NextResponse.json({ ok: true });
     }
 
-    const amountMinor = Math.round(amountEgp * 100);
     const { error } = await db
       .from("ops_expenses")
-      .insert({ category, amount_minor: amountMinor, description });
+      .insert({ category, amount_minor: Math.round(amountEgp * 100), description });
 
-    if (error) {
-      await sendTelegramMessage(chatId, `❌ فشل تسجيل المصروف: ${error.message}`);
-    } else {
-      await sendTelegramMessage(
-        chatId,
-        `✅ تم تسجيل مصروف ${amountEgp.toFixed(2)} ج.م تحت (${category}): ${description}`
-      );
-    }
+    await sendTelegramMessage(
+      chatId,
+      error
+        ? `❌ فشل تسجيل المصروف: ${error.message}`
+        : `✅ تم تسجيل مصروف ${amountEgp.toFixed(2)} ج.م تحت (${category}): ${description}`
+    );
     return NextResponse.json({ ok: true });
   }
 
@@ -313,30 +419,15 @@ export async function POST(req: NextRequest) {
     const gemini = process.env.GEMINI_API_KEY ? "✅ موجود" : "❌ ناقص";
     const groq = process.env.GROQ_API_KEY ? "✅ موجود" : "❌ ناقص";
     const db = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? "✅ متصل بـ Ace Gear" : "❌ ناقص";
+    const bank = process.env.BANK_WEBHOOK_HMAC_SECRET ? "✅ درع الأمان مفعّل" : "❌ ناقص";
+    const bosta = process.env.BOSTA_API_KEY ? "✅ Bosta متصل" : "🟡 Manual (لحين إضافة BOSTA_API_KEY)";
     await sendTelegramMessage(
       chatId,
-      `📊 حالة غرفة العمليات (V2.0):\n• المواقع المراقبة: ${MONITORED_SITES.length} مواقع\n• Ace Gear DB: ${db}\n• Gemini API: ${gemini}\n• Groq API + Whisper: ${groq}\n• Admin Lock: ✅ مقفول على حسابك فقط`
+      `📊 حالة غرفة العمليات (V3.0):\n• المواقع المراقبة: ${MONITORED_SITES.length} مواقع\n• Ace Gear DB: ${db}\n• أمان InstaPay: ${bank}\n• الشحن: ${bosta}\n• Gemini API: ${gemini}\n• Groq API + Whisper: ${groq}`
     );
     return NextResponse.json({ ok: true });
   }
 
-  if (cmd === "/test_alert") {
-    const fakeError =
-      "Site: ace-gear-store-3vk1.vercel.app | Status: 500 Internal Server Error | Route: /api/checkout | Error: Postgres connection pool exhausted after recent deploy.";
-    const diag = await routeAI(
-      "tier3",
-      "أنت مهندس SRE. شخّص هذا العطل باختصار شديد بالعربي واذكر السبب وأول خطوة إصلاح بدون رموز ماركداون.",
-      fakeError
-    );
-    await sendTelegramMessage(
-      chatId,
-      `🧪 محاكاة عطل (${diag.provider}):\n\n${diag.text}`,
-      approvalKeyboard("test_01")
-    );
-    return NextResponse.json({ ok: true });
-  }
-
-  // حماية: ممنوع أي أمر يبدأ بـ / يروح لـ AI ويهلوس
   if (cmd.startsWith("/")) {
     await sendTelegramMessage(chatId, `❌ الأمر (${cmd}) غير معروف. ابعت /start عشان تشوف الأوامر الحقيقية.`);
     return NextResponse.json({ ok: true });
