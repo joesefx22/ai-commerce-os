@@ -5,13 +5,14 @@ import {
   runFullSystemStatus,
   runModelsRadar,
 } from "../ops/system-monitor";
-import { buildBrandedSocialCardUrl } from "./card-generator";
+import { buildBrandedCarouselUrls, buildBrandedSocialCardUrl } from "./card-generator";
 import {
   cleanupPostCloudinaryMedia,
   publishSocialPost,
   type SocialMediaItem,
   type SocialPostRecord,
 } from "./meta-publisher";
+import { generateSmartCarousel, generateSmartSocialPost, type ContentPillar } from "./social-brain";
 
 export interface TelegramUpdateLike {
   message?: {
@@ -63,7 +64,7 @@ export function shouldHandleOpsOrSocialUpdate(update: TelegramUpdateLike, explic
   if (adminId && chatId !== adminId) return false;
 
   const text = (msg.text || msg.caption || "").trim().replace(/^(\/[a-z_]+)@\w+/i, "$1");
-  if (/^\/(status|models|post|card|make_reel|social_queue)(\s|$)/i.test(text)) return true;
+  if (/^\/(status|models|post|card|carousel|make_reel|social_queue)(\s|$)/i.test(text)) return true;
   if (Boolean(msg.photo?.length || msg.video)) return true;
 
   return false;
@@ -76,7 +77,7 @@ async function tgCall(method: string, payload: Record<string, unknown>) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(20000),
   });
   return res.ok ? res.json() : null;
 }
@@ -105,26 +106,10 @@ async function downloadTgMedia(fileId: string): Promise<{ buffer: Buffer; filena
   return { buffer: Buffer.from(arr), filename };
 }
 
-function buildEgyptianSocialCaption(rawInput: string, brandName = "Ace Gear Store"): {
-  caption: string;
-  hashtags: string[];
-  utmUrl: string;
-} {
-  const clean = rawInput.trim();
-  const baseStore = (process.env.ACE_GEAR_STORE_URL || "").trim();
-  const utmUrl = baseStore ? `${baseStore}?utm_source=social&utm_medium=organic&utm_campaign=7oksha` : "";
-  const caption =
-    clean.length >= 25
-      ? `${clean}\n\n✅ أصلي 100% ومفحوص قبل الشحن\n🚚 شحن مجاني فوق 6,000 ج.م | InstaPay أو عند الاستلام\n📩 ابعتلنا "تفاصيل" ونرشّحلك الأنسب لمستواك.`
-      : `${clean || `جديد ${brandName}`}\n\nمعدات بادل وتنس أصلية 100% ومفحوصة فنياً قبل ما توصلك في أي مكان في مصر.\n📩 اكتب "السعر" في كومنت وهنبعتلك التفاصيل فوراً.`;
-
-  const hashtags = ["#بادل_مصر", "#تنس_مصر", "#AceGearStore", "#PadelEgypt", "#بادل"];
-  return { caption, hashtags, utmUrl };
-}
-
 async function saveSocialDraft(draft: {
   clientId?: string;
   postType: "reel" | "image" | "carousel" | "story";
+  contentPillar?: ContentPillar;
   title: string;
   caption: string;
   hashtags: string[];
@@ -144,6 +129,7 @@ async function saveSocialDraft(draft: {
     body: JSON.stringify({
       client_id: draft.clientId || "ace-gear",
       post_type: draft.postType,
+      content_pillar: draft.contentPillar || "product_spotlight",
       platforms: ["facebook", "instagram"],
       title: draft.title,
       caption: draft.caption,
@@ -335,7 +321,7 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
       const comments = commentsRes.ok ? ((await commentsRes.json()) as Array<{ intent: string }>) : [];
       const lines = ["📅 طابور السوشيال ميديا (آخر 6 بوستات):", ""];
       if (posts.length === 0) {
-        lines.push("لا توجد بوستات بعد. جرّب /card أو ابعت صورة/فيديو هنا.");
+        lines.push("لا توجد بوستات بعد. جرّب /carousel أو /card أو ابعت صورة/فيديو هنا.");
       } else {
         for (const p of posts) {
           lines.push(`• [${p.status}] (${p.post_type}) ${p.title || p.id.slice(0, 8)}${p.scheduled_at ? ` ⏰ ${p.scheduled_at.slice(0, 16)}` : ""}`);
@@ -355,6 +341,62 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
       const archetype = ["cinematic", "dynamic", "luxury"].includes(arg) ? arg : "auto";
       const out = await triggerGithubStudioRender(archetype);
       await sendText(chatId, out);
+      return true;
+    }
+
+    // توليد كاروسيل ذكي (5 سلايدات 1080x1350 + كابشن مصري بمهارة السوشيال)
+    if (/^\/carousel(\s|$)/i.test(text)) {
+      const topic = text.replace(/^\/carousel\s*/i, "").trim();
+      if (!topic) {
+        await sendText(
+          chatId,
+          "📚 لإنشاء كاروسيل من 5 سلايدات مصممة بهوية البراند + كابشن ذكي، اكتب:\n/carousel إزاي تختار أول مضرب بادل حسب مستواك"
+        );
+        return true;
+      }
+
+      const plan = await generateSmartCarousel({ topic, slidesCount: 5 });
+      const cards = await buildBrandedCarouselUrls({
+        clientId: "ace-gear",
+        slides: plan.slides.map((s) => ({
+          headline: s.headline,
+          subline: s.subline,
+          badgeText: s.badgeText,
+        })),
+      });
+
+      const mediaItems: SocialMediaItem[] = cards.map((c) => ({
+        url: c.imageUrl,
+        public_id: c.publicId,
+        resource_type: "image",
+      }));
+
+      const draft = await saveSocialDraft({
+        postType: "carousel",
+        contentPillar: plan.contentPillar,
+        title: plan.title,
+        caption: plan.caption,
+        hashtags: plan.hashtags,
+        mediaItems,
+        utmUrl: plan.utmUrl,
+        chatId,
+      });
+
+      // إرسال السلايدات كألبوم صور للمعاينة على تليجرام
+      await tgCall("sendMediaGroup", {
+        chat_id: chatId,
+        media: cards.map((c, idx) => ({
+          type: "photo",
+          media: c.imageUrl,
+          ...(idx === 0 ? { caption: `📚 كاروسيل (${cards.length} سلايدات) — ${plan.title}` } : {}),
+        })),
+      });
+
+      await sendText(
+        chatId,
+        `🤖 الكابشن المولّد (${plan.provider} | محور: ${plan.contentPillar}):\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`,
+        socialApprovalKeyboard(draft.id)
+      );
       return true;
     }
 
@@ -382,30 +424,36 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         sourcePublicId = up.publicId;
       }
 
-      const card = await buildBrandedSocialCardUrl({
-        clientId: "ace-gear",
-        format: "post_4_5",
-        sourcePublicId,
-        headline: headline || "Ace Gear Store",
-        priceBadge: priceBadge || undefined,
-        badgeText: badgeText || "أصلي ومفحوص 100%",
-      });
+      const [card, smart] = await Promise.all([
+        buildBrandedSocialCardUrl({
+          clientId: "ace-gear",
+          format: "post_4_5",
+          sourcePublicId,
+          headline: headline || "Ace Gear Store",
+          priceBadge: priceBadge || undefined,
+          badgeText: badgeText || "أصلي ومفحوص 100%",
+        }),
+        generateSmartSocialPost({
+          rawNote: `${headline} ${priceBadge ? `- السعر ${priceBadge}` : ""} ${badgeText ? `(${badgeText})` : ""}`,
+          postType: "image",
+        }),
+      ]);
 
-      const { caption, hashtags, utmUrl } = buildEgyptianSocialCaption(`${headline} ${priceBadge ? `- ${priceBadge}` : ""}`);
       const draft = await saveSocialDraft({
         postType: "image",
+        contentPillar: smart.contentPillar,
         title: headline || "Branded Card",
-        caption,
-        hashtags,
+        caption: smart.caption,
+        hashtags: smart.hashtags,
         mediaItems: [{ url: card.imageUrl, public_id: card.publicId, resource_type: "image" }],
-        utmUrl,
+        utmUrl: smart.utmUrl,
         chatId,
       });
 
       await tgCall("sendPhoto", {
         chat_id: chatId,
         photo: card.imageUrl,
-        caption: `🎨 جاهز للموافقة (1080×1350)\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`,
+        caption: `🎨 جاهز للموافقة (${smart.provider})\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}`,
         reply_markup: socialApprovalKeyboard(draft.id),
       });
       return true;
@@ -418,7 +466,7 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
       if (isPostCmd && !rawNote && !hasMedia) {
         await sendText(
           chatId,
-          "📣 ابعت أي صورة أو فيديو مع سطر وصف، أو اكتب:\n/post عرض جديد على مضرب بابولات 2026\nوهرفعه على Cloudinary وأجهزلك الكابشن وأزرار النشر والجدولة فوراً."
+          "📣 ابعت أي صورة أو فيديو مع سطر وصف، أو اكتب:\n/post عرض جديد على مضرب بابولات 2026\nوهرفعه على Cloudinary وأكتبلك كابشن مصري ذكي بمهارة السوشيال وأزرار النشر."
         );
         return true;
       }
@@ -448,20 +496,21 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         mediaItems.push({ url: up.url, public_id: up.publicId, resource_type: "image" });
       }
 
-      const { caption, hashtags, utmUrl } = buildEgyptianSocialCaption(rawNote);
+      const smart = await generateSmartSocialPost({ rawNote, postType });
       const draft = await saveSocialDraft({
         postType,
+        contentPillar: smart.contentPillar,
         title: rawNote.slice(0, 60) || "Telegram Social Post",
-        caption,
-        hashtags,
+        caption: smart.caption,
+        hashtags: smart.hashtags,
         mediaItems,
-        utmUrl,
+        utmUrl: smart.utmUrl,
         chatId,
       });
 
       await sendText(
         chatId,
-        `✅ مسودة ${postType === "reel" ? "ريل" : "بوست"} جاهزة للموافقة:\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}${mediaItems[0] ? `\n\n☁️ رابط Cloudinary:\n${mediaItems[0].url}` : ""}`,
+        `✅ مسودة ${postType === "reel" ? "ريل" : "بوست"} جاهزة (${smart.provider} | محور: ${smart.contentPillar}):\n\n${draft.caption}\n\n${draft.hashtags.join(" ")}${mediaItems[0] ? `\n\n☁️ رابط Cloudinary:\n${mediaItems[0].url}` : ""}`,
         socialApprovalKeyboard(draft.id)
       );
       return true;
