@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
+import { handleIncomingMetaComment } from "@/lib/social/meta-publisher";
 import { runCustomerServiceAgent } from "@/lib/ai/cs-agent";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
 import { sendMetaReply, verifyMetaSignature, type ChannelType } from "@/lib/meta";
@@ -12,6 +13,80 @@ interface NormalizedIncoming {
   senderId: string;
   customerName?: string;
   text: string;
+}
+
+interface NormalizedComment {
+  platform: "facebook" | "instagram";
+  commentId: string;
+  postId?: string;
+  authorId?: string;
+  authorName?: string;
+  commentText: string;
+}
+
+function extractIncomingComments(body: Record<string, unknown>): NormalizedComment[] {
+  const out: NormalizedComment[] = [];
+  const obj = String(body.object || "");
+  if (obj !== "page" && obj !== "instagram") return out;
+
+  const entries = (Array.isArray(body.entry) ? body.entry : []) as Array<Record<string, unknown>>;
+  for (const entry of entries) {
+    const entryId = String(entry.id || "").trim();
+    const changes = (Array.isArray(entry.changes) ? entry.changes : []) as Array<Record<string, unknown>>;
+
+    for (const ch of changes) {
+      const field = String(ch.field || "");
+      const val = (ch.value || {}) as Record<string, unknown>;
+
+      if (obj === "page" && field === "feed" && String(val.item || "") === "comment") {
+        const verb = String(val.verb || "add");
+        if (verb !== "add") continue;
+
+        const commentId = String(val.comment_id || "").trim();
+        const commentText = String(val.message || "").trim();
+        const from = (val.from || {}) as Record<string, unknown>;
+        const authorId = String(from.id || "").trim();
+        const authorName = String(from.name || "").trim() || undefined;
+        const postId = String(val.post_id || "").trim() || undefined;
+
+        if (!commentId || !commentText) continue;
+        if (authorId && entryId && authorId === entryId) continue;
+
+        out.push({
+          platform: "facebook",
+          commentId,
+          postId,
+          authorId: authorId || undefined,
+          authorName,
+          commentText,
+        });
+      }
+
+      if (obj === "instagram" && field === "comments") {
+        const commentId = String(val.id || "").trim();
+        const commentText = String(val.text || "").trim();
+        const from = (val.from || {}) as Record<string, unknown>;
+        const media = (val.media || {}) as Record<string, unknown>;
+        const authorId = String(from.id || "").trim();
+        const authorName = String(from.username || "").trim() || undefined;
+        const postId = String(media.id || "").trim() || undefined;
+
+        if (!commentId || !commentText) continue;
+        if (authorId && entryId && authorId === entryId) continue;
+
+        out.push({
+          platform: "instagram",
+          commentId,
+          postId,
+          authorId: authorId || undefined,
+          authorName,
+          commentText,
+        });
+      }
+    }
+  }
+
+  return out;
 }
 
 function extractIncomingMessages(body: Record<string, unknown>): NormalizedIncoming[] {
@@ -98,8 +173,30 @@ export async function POST(req: NextRequest) {
   }
 
   const incoming = extractIncomingMessages(body);
+  const comments = extractIncomingComments(body);
+
+  if (comments.length > 0) {
+    after(async () => {
+      for (const c of comments) {
+        try {
+          await handleIncomingMetaComment({
+            clientId: "ace-gear",
+            platform: c.platform,
+            commentId: c.commentId,
+            postId: c.postId,
+            authorId: c.authorId,
+            authorName: c.authorName,
+            commentText: c.commentText,
+          });
+        } catch (err) {
+          console.error("Meta comment handler failed:", err);
+        }
+      }
+    });
+  }
+
   if (incoming.length === 0) {
-    return NextResponse.json({ ok: true, processed: 0 });
+    return NextResponse.json({ ok: true, processed: 0, commentsQueued: comments.length });
   }
 
   const db = getSupabaseAdmin();
@@ -173,5 +270,5 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, processed: incoming.length, mode: csMode });
+  return NextResponse.json({ ok: true, processed: incoming.length, commentsQueued: comments.length, mode: csMode });
 }

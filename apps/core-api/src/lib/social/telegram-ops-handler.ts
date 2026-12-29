@@ -6,8 +6,10 @@ import {
   runModelsRadar,
 } from "../ops/system-monitor";
 import { buildBrandedCarouselUrls, buildBrandedSocialCardUrl } from "./card-generator";
+import { generateContentIdeasFromRealData } from "./content-ideas";
 import {
   cleanupPostCloudinaryMedia,
+  handleIncomingMetaComment,
   publishSocialPost,
   type SocialMediaItem,
   type SocialPostRecord,
@@ -70,7 +72,7 @@ export function shouldHandleOpsOrSocialUpdate(update: TelegramUpdateLike, explic
   if (adminId && chatId !== adminId) return false;
 
   const text = (msg.text || msg.caption || "").trim().replace(/^(\/[a-z_]+)@\w+/i, "$1");
-  if (/^\/(status|models|post|card|carousel|make_reel|social_queue|meta_check|insights|ads_spy|ad_budget)(\s|$)/i.test(text)) return true;
+  if (/^\/(status|models|post|card|carousel|make_reel|social_queue|meta_check|insights|ads_spy|ad_budget|sim_comment|ideas)(\s|$)/i.test(text)) return true;
   if (Boolean(msg.photo?.length || msg.video)) return true;
 
   return false;
@@ -466,6 +468,39 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
       const parts = text.replace(/^\/ad_budget\s*/i, "").trim().split(/\s+/).map(Number);
       const report = buildAdBudgetPlan(parts[0], parts[1], Number.isFinite(parts[2]) ? parts[2] : 120);
       await sendText(chatId, report);
+      return true;
+    }
+
+    if (/^\/ideas(\s|$)/i.test(text)) {
+      await sendText(chatId, "💡 جاري تحليل المخزون الحقيقي وأسئلة العملاء لتوليد 3 أفكار محتوى...");
+      const report = await generateContentIdeasFromRealData("ace-gear");
+      await sendText(chatId, report);
+      return true;
+    }
+
+    if (/^\/sim_comment(\s|$)/i.test(text)) {
+      const sample = text.replace(/^\/sim_comment\s*/i, "").trim();
+      if (!sample) {
+        await sendText(
+          chatId,
+          "🧪 اختبر محرك كومنتات Meta محلياً (بدون الحاجة لربط ميتا):
+/sim_comment بكام مضرب بابولات Technical Viper؟
+أو جرّب شكوى أو سبام وشوف التصنيف والتسجيل والتنبيه."
+        );
+        return true;
+      }
+      const simId = `sim_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const res = await handleIncomingMetaComment({
+        clientId: "ace-gear",
+        platform: "instagram",
+        commentId: simId,
+        authorName: "Sim Tester",
+        commentText: sample,
+      });
+      await sendText(
+        chatId,
+        `🧪 نتيجة اختبار كومنت Meta (Dry Run — بدون إرسال لـ Meta):\n• النص: "${sample}"\n• التصنيف (Intent): ${res.intent}\n• الإجراء: ${res.action}\n• اتسجل في Supabase: social_comments (${simId})\n\n💡 عند ربط Meta لاحقاً هيشتغل الرد العام والـ DM وإخفاء السبام تلقائياً.`
+      );
       return true;
     }
 

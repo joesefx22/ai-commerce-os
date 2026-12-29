@@ -307,7 +307,9 @@ export async function handleIncomingMetaComment(input: {
   commentText: string;
 }): Promise<{ action: "hidden" | "replied" | "logged" | "escalated" | "rate_limited"; intent: string }> {
   const db = getSupabaseAdmin();
-  const { pageAccessToken, pageId } = getMetaCredentials();
+  const metaCreds = getMetaCredentials();
+  const pageAccessToken = input.commentId.startsWith("sim_") ? "" : metaCreds.pageAccessToken;
+  const pageId = metaCreds.pageId;
   const clientId = input.clientId || "ace-gear";
 
   // تجاهل تعليقات الصفحة نفسها عشان ميعملش Loop لا نهائي
