@@ -15,5 +15,5 @@ as $$
   );
 $$;
 
-revoke all on function public.get_db_health_stats() from public;
+revoke all on function public.get_db_health_stats() from public, anon, authenticated;
 grant execute on function public.get_db_health_stats() to service_role;

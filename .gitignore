@@ -5,6 +5,14 @@ out/
 dist/
 build/
 .turbo/
+*.tsbuildinfo
+
+# Android / Gradle local caches (never commit)
+.gradle/
+**/.gradle/
+apps/android-bank-listener/local.properties
+*.jks
+*.keystore
 
 # Secrets (ممنوع رفع المفاتيح أبداً على GitHub)
 .env

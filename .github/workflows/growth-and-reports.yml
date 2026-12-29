@@ -2,9 +2,10 @@ name: Daily Digest & Weekly AI Radar
 
 on:
   schedule:
-    # 21:00 UTC = 11:00 PM Cairo (EET)
+    # GitHub cron is UTC-only. 21:00 UTC = 23:00 Cairo (EET winter) / 00:00 Cairo (EEST summer DST).
+    # The digest itself formats dates with Intl.DateTimeFormat("Africa/Cairo"), so it is DST-safe.
     - cron: "0 21 * * *"
-    # Friday 10:00 UTC = 12:00 PM Cairo
+    # Friday 10:00 UTC = 12:00 Cairo (winter) / 13:00 Cairo (summer DST)
     - cron: "0 10 * * 5"
   workflow_dispatch:
     inputs:
@@ -20,15 +21,16 @@ on:
 jobs:
   run-scheduled-ops:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - name: Run Daily Nightly Digest
         if: github.event.schedule == '0 21 * * *' || (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'daily-digest')
         run: |
-          curl -fsS -X POST "https://ai-commerce-os-core-api.vercel.app/api/cron/daily-digest" \
+          curl -fsS --max-time 75 -X POST "https://ai-commerce-os-core-api.vercel.app/api/cron/daily-digest" \
             -H "x-monitoring-secret: ${{ secrets.MONITORING_WEBHOOK_SECRET }}"
 
       - name: Run Weekly AI Radar
         if: github.event.schedule == '0 10 * * 5' || (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'weekly-radar')
         run: |
-          curl -fsS -X POST "https://ai-commerce-os-core-api.vercel.app/api/cron/weekly-radar" \
+          curl -fsS --max-time 75 -X POST "https://ai-commerce-os-core-api.vercel.app/api/cron/weekly-radar" \
             -H "x-monitoring-secret: ${{ secrets.MONITORING_WEBHOOK_SECRET }}"

@@ -78,3 +78,31 @@ create table if not exists public.social_insights (
 
 create index if not exists idx_social_insights_post
   on public.social_insights (post_id, captured_at desc);
+
+-- ─────────────────────────────────────────────────────────────
+-- Security: RLS + service_role-only access (AGENTS.md §3.1)
+-- Idempotent: safe to re-run. See also 003_social_rls_and_locks.sql.
+-- ─────────────────────────────────────────────────────────────
+alter table public.social_posts enable row level security;
+alter table public.social_comments enable row level security;
+alter table public.social_insights enable row level security;
+
+revoke all on table public.social_posts from public, anon, authenticated;
+revoke all on table public.social_comments from public, anon, authenticated;
+revoke all on table public.social_insights from public, anon, authenticated;
+
+grant all on table public.social_posts to service_role;
+grant all on table public.social_comments to service_role;
+grant all on table public.social_insights to service_role;
+
+drop policy if exists social_posts_service_role_all on public.social_posts;
+create policy social_posts_service_role_all on public.social_posts
+  for all to service_role using (true) with check (true);
+
+drop policy if exists social_comments_service_role_all on public.social_comments;
+create policy social_comments_service_role_all on public.social_comments
+  for all to service_role using (true) with check (true);
+
+drop policy if exists social_insights_service_role_all on public.social_insights;
+create policy social_insights_service_role_all on public.social_insights
+  for all to service_role using (true) with check (true);

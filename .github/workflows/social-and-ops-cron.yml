@@ -1,8 +1,18 @@
+# Consolidated hourly ops cron (replaces the old 15-min site-monitor.yml + 30-min social cron).
+#
+# GitHub Actions minutes budget (private repo, each job rounded up to 1 billed minute):
+#   social-and-ops-cron  : 24 runs/day x 31 days x 1 min  ~= 744 min/month
+#   growth-and-reports   : 31 daily + ~5 weekly x 1 min   ~=  36 min/month
+#   cs-evals (weekly)    : ~5 runs x ~3 min               ~=  15 min/month
+#   ---------------------------------------------------------------------
+#   Scheduled total                                       ~= 795 min/month  (< 1,200 target, < 2,000 free cap)
+#   Heavy jobs (studio-v3-render, video-engine, APK) are workflow_dispatch / path-triggered only.
 name: Social Scheduler & Ops Radar Cron
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Minute 7 of every hour (avoids GitHub's top-of-hour scheduling congestion)
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       force_ops_report:
@@ -10,29 +20,40 @@ on:
         type: boolean
         default: true
 
+concurrency:
+  group: social-and-ops-cron
+  cancel-in-progress: false
+
 jobs:
   run-cron:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      CORE_API_URL: "https://ai-commerce-os-core-api.vercel.app"
+      MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
     steps:
       - name: Publish Due Scheduled Social Posts
-        env:
-          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
         run: |
-          curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/cron/publish-social" \
+          curl -fsS --max-time 75 "${CORE_API_URL}/api/cron/publish-social" \
             -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
 
-      - name: Check Servers, DB, Cloudinary & AI Models Radar (Every 6h or Manual)
+      - name: Deep Site Uptime & Latency Check (hourly)
+        if: always()
+        run: |
+          curl -fsS --max-time 75 -X POST "${CORE_API_URL}/api/cron/check-sites" \
+            -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
+
+      - name: Servers, DB, Cloudinary & AI Models Radar (every 6h or manual)
+        if: always()
         env:
-          MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
           FORCE_REPORT: ${{ github.event.inputs.force_ops_report }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR=$(date -u +%H)
-          MIN=$(date -u +%M)
           SHOULD_RUN="false"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             SHOULD_RUN="true"
-          elif [ "$MIN" -lt 30 ] && [ $((10#$HOUR % 6)) -eq 0 ]; then
+          elif [ $((10#$HOUR % 6)) -eq 0 ]; then
             SHOULD_RUN="true"
           fi
           if [ "$SHOULD_RUN" = "true" ]; then
@@ -40,7 +61,7 @@ jobs:
             if [ "$FORCE_REPORT" = "true" ]; then
               MODE="always"
             fi
-            curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/ops/status?notify=${MODE}" \
+            curl -fsS --max-time 75 "${CORE_API_URL}/api/ops/status?notify=${MODE}" \
               -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
           else
             echo "Skipping ops status check until next 6h window."
