@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
+import { revalidateAceGearStore } from "@/lib/integrations/store-revalidate";
 import {
   isAllowedBankPackage,
   parseBankNotification,
@@ -230,6 +231,15 @@ export async function POST(req: NextRequest) {
 
   if (rpcErr) {
     return NextResponse.json({ ok: false, error: rpcErr.message }, { status: 500 });
+  }
+
+  try {
+    await revalidateAceGearStore({ event: "auto_instapay_confirmed" });
+  } catch (revalErr) {
+    console.warn(
+      "Payments webhook storefront revalidation failed:",
+      revalErr instanceof Error ? revalErr.message : String(revalErr)
+    );
   }
 
   const { error: matchedTxErr } = await db.from("ops_bank_transactions").insert({

@@ -11,6 +11,7 @@ import {
 import { buildUsageReport } from "@/lib/ai/usage";
 import { getActiveBrand } from "@/lib/brands/context";
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
+import { revalidateAceGearStore } from "@/lib/integrations/store-revalidate";
 import { sendMetaReply, type ChannelType } from "@/lib/meta";
 import { buildDailyDigestMessage } from "@/lib/reports/daily-digest";
 import { safeSecretEqual } from "@/lib/security/auth";
@@ -144,6 +145,15 @@ async function processApprovalCallback(
         if (rpcErr) {
           await sendTelegramMessage(chatId, `❌ فشل تأكيد الطلب #${p.order_id}: ${rpcErr.message}`);
           return;
+        }
+
+        try {
+          await revalidateAceGearStore({ event: "telegram_instapay_confirmed" });
+        } catch (revalErr) {
+          console.warn(
+            "Telegram InstaPay storefront revalidation failed:",
+            revalErr instanceof Error ? revalErr.message : String(revalErr)
+          );
         }
 
         let shipMsg = "";

@@ -1,4 +1,5 @@
 import { formatEgpFromMinor, getSupabaseAdmin } from "@/lib/db/supabase";
+import { revalidateAceGearStore } from "@/lib/integrations/store-revalidate";
 import type { ChannelType } from "@/lib/meta";
 import { getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
@@ -457,6 +458,33 @@ export async function executeCsTool(
     });
 
     if (error) return { ok: false, error: error.message };
+
+    // Non-blocking storefront cache revalidation after stock reservation/order creation
+    try {
+      const productIdNum = Number(args.product_id);
+      const slugs: string[] = [];
+      if (Number.isInteger(productIdNum) && productIdNum > 0) {
+        const { data: prodRow } = await db
+          .from("products")
+          .select("slug")
+          .eq("id", productIdNum)
+          .maybeSingle();
+        const slugVal =
+          prodRow && typeof (prodRow as { slug?: unknown }).slug === "string"
+            ? (prodRow as { slug: string }).slug.trim()
+            : "";
+        if (slugVal) slugs.push(slugVal);
+      }
+      await revalidateAceGearStore({
+        event: "ai_order_created",
+        productSlugs: slugs,
+      });
+    } catch (revalErr) {
+      console.warn(
+        "create_order storefront revalidation failed:",
+        revalErr instanceof Error ? revalErr.message : String(revalErr)
+      );
+    }
 
     return {
       ok: true,
