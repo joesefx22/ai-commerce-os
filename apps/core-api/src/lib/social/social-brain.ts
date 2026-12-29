@@ -40,25 +40,11 @@ const VALID_PILLARS: ContentPillar[] = [
   "behind_the_scenes",
 ];
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`AI timeout after ${ms}ms`)), ms);
-    promise
-      .then((val) => {
-        clearTimeout(timer);
-        resolve(val);
-      })
-      .catch((err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-  });
-}
-
 function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const fenceStart = new RegExp("^\\x60{3}(?:json)?\\s*", "i");
   const fenceEnd = new RegExp("\\s*\\x60{3}$", "i");
-  const cleaned = raw.replace(fenceStart, "").replace(fenceEnd, "").trim();
+  const cleaned = withoutThink.replace(fenceStart, "").replace(fenceEnd, "").trim();
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
   if (start === -1 || end === -1 || end <= start) return null;
@@ -67,6 +53,94 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+async function callFastJsonAI(
+  systemPrompt: string,
+  userPrompt: string
+): Promise<{ parsed: Record<string, unknown>; provider: string } | null> {
+  // 1) Gemini Flash JSON Mode (سريع جداً وممتاز في اللهجة المصرية)
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (geminiKey) {
+    for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig: {
+                temperature: 0.7,
+                responseMimeType: "application/json",
+              },
+            }),
+            signal: AbortSignal.timeout(14000),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+          const parsed = extractJsonObject(text);
+          if (parsed) return { parsed, provider: `gemini:${model}` };
+        }
+      } catch {
+        // try next model
+      }
+    }
+  }
+
+  // 2) Groq JSON Mode (احتياطي فوري خلال ثانية واحدة)
+  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  if (groqKey) {
+    try {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${groqKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          temperature: 0.7,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const text = data.choices?.[0]?.message?.content || "";
+        const parsed = extractJsonObject(text);
+        if (parsed) return { parsed, provider: "groq:llama-3.3-70b" };
+      }
+    } catch {
+      // fall through to routeAI
+    }
+  }
+
+  // 3) Fallback عبر routeAI العام مع مهلة 15 ثانية
+  try {
+    const ai = await Promise.race([
+      routeAI("chat_complex", systemPrompt, userPrompt),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("routeAI timeout")), 15000)),
+    ]);
+    const parsed = extractJsonObject(ai.text);
+    if (parsed) return { parsed, provider: ai.provider };
+  } catch {
+    // final static fallback
+  }
+
+  return null;
 }
 
 function buildUtm(campaign: string): string {
@@ -98,31 +172,27 @@ export async function generateSmartSocialPost(input: {
   const userPrompt = `المطلوب: اكتب كابشن مصري احترافي لـ ${input.postType} على فيسبوك وإنستجرام لبراند ${brand}.
 الموضوع أو الملاحظة: "${input.rawNote || "معدات بادل وتنس أصلية 100% ومفحوصة قبل الشحن"}"
 
-أرجع JSON فقط بدون أي كلام قبله أو بعده بهذا الشكل بالظبط:
+أرجع JSON فقط بهذا الشكل بالظبط:
 {
   "caption": "الكابشن المصري الكامل بفقرات قصيرة وبدون رموز ماركداون",
   "hashtags": ["#هاشتاج1", "#هاشتاج2", "#هاشتاج3", "#هاشتاج4", "#هاشتاج5"],
   "content_pillar": "product_spotlight"
 }`;
 
-  try {
-    const ai = await withTimeout(routeAI("chat_complex", SKILL_SOCIAL_STRATEGIST, userPrompt), 22000);
-    const parsed = extractJsonObject(ai.text);
-    const caption = String(parsed?.caption || "").trim();
-    const pillarRaw = String(parsed?.content_pillar || "product_spotlight") as ContentPillar;
+  const ai = await callFastJsonAI(SKILL_SOCIAL_STRATEGIST, userPrompt);
+  if (ai) {
+    const caption = String(ai.parsed.caption || "").trim();
+    const pillarRaw = String(ai.parsed.content_pillar || "product_spotlight") as ContentPillar;
     const contentPillar = VALID_PILLARS.includes(pillarRaw) ? pillarRaw : "product_spotlight";
-
     if (caption.length >= 20) {
       return {
         caption,
-        hashtags: normalizeHashtags(parsed?.hashtags),
+        hashtags: normalizeHashtags(ai.parsed.hashtags),
         contentPillar,
         utmUrl,
         provider: ai.provider,
       };
     }
-  } catch {
-    // fallback below
   }
 
   return {
@@ -149,9 +219,9 @@ export async function generateSmartCarousel(input: {
 قواعد صارمة للأطوال عشان التصميم على 1080x1350 يطلع نظيف:
 - headline لكل سلايد: 3 إلى 6 كلمات فقط.
 - subline لكل سلايد: 5 إلى 11 كلمة فقط.
-- badgeText: كلمتين فقط (اختياري).
+- badgeText: كلمتين فقط (مثلاً: دليل سريع / الخطوة 1 / احفظ البوست).
 
-أرجع JSON فقط بدون أي كلام قبله أو بعده بهذا الشكل:
+أرجع JSON فقط بهذا الشكل:
 {
   "title": "عنوان مختصر للكاروسيل",
   "content_pillar": "educational",
@@ -162,10 +232,9 @@ export async function generateSmartCarousel(input: {
   "hashtags": ["#بادل_مصر", "#AceGearStore", "#PadelEgypt", "#تنس_مصر"]
 }`;
 
-  try {
-    const ai = await withTimeout(routeAI("chat_complex", SKILL_SOCIAL_STRATEGIST, userPrompt), 22000);
-    const parsed = extractJsonObject(ai.text);
-    const rawSlides = Array.isArray(parsed?.slides) ? parsed.slides : [];
+  const ai = await callFastJsonAI(SKILL_SOCIAL_STRATEGIST, userPrompt);
+  if (ai) {
+    const rawSlides = Array.isArray(ai.parsed.slides) ? ai.parsed.slides : [];
     const slides: SmartCarouselSlide[] = rawSlides
       .slice(0, count)
       .map((s) => {
@@ -178,24 +247,22 @@ export async function generateSmartCarousel(input: {
       })
       .filter((s) => s.headline.length > 0);
 
-    const pillarRaw = String(parsed?.content_pillar || "educational") as ContentPillar;
+    const pillarRaw = String(ai.parsed.content_pillar || "educational") as ContentPillar;
     const contentPillar = VALID_PILLARS.includes(pillarRaw) ? pillarRaw : "educational";
 
     if (slides.length >= 3) {
       return {
-        title: String(parsed?.title || input.topic).trim(),
+        title: String(ai.parsed.title || input.topic).trim(),
         slides,
         caption:
-          String(parsed?.caption || "").trim() ||
+          String(ai.parsed.caption || "").trim() ||
           `احفظ البوست ده عشان ترجعله قبل ما تشتري مضربك الجاي 🔖\n📩 اكتب "ترشيح" في كومنت وهنساعدك تختار الأنسب لمستواك.`,
-        hashtags: normalizeHashtags(parsed?.hashtags),
+        hashtags: normalizeHashtags(ai.parsed.hashtags),
         contentPillar,
         utmUrl,
         provider: ai.provider,
       };
     }
-  } catch {
-    // fallback below
   }
 
   return {
