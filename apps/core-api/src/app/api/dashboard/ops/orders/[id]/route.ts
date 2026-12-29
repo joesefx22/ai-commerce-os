@@ -7,6 +7,25 @@ import { requireDashboardSession } from "@/lib/security/dashboard-auth";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+const ALLOWED_ORDER_STATUSES = new Set([
+  "pending_confirmation",
+  "confirmed",
+  "processing",
+  "delivered",
+  "completed",
+  "cancelled",
+  "exception",
+]);
+
+const ALLOWED_FULFILLMENT_STATUSES = new Set([
+  "unfulfilled",
+  "preparing",
+  "shipped",
+  "delivered",
+  "returned",
+  "cancelled",
+]);
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -53,8 +72,9 @@ export async function POST(
         .maybeSingle();
 
       if (lookupErr) {
+        console.error(`Order lookup failed for #${orderId}:`, lookupErr.message);
         return NextResponse.json(
-          { ok: false, error: `تعذّر قراءة بيانات الطلب: ${lookupErr.message}` },
+          { ok: false, error: "تعذّر قراءة بيانات الطلب حالياً." },
           { status: 500 }
         );
       }
@@ -143,16 +163,30 @@ export async function POST(
   if (action === "update_status") {
     const orderStatus =
       typeof body.orderStatus === "string" && body.orderStatus.trim()
-        ? body.orderStatus.trim()
+        ? body.orderStatus.trim().toLowerCase()
         : null;
     const fulfillmentStatus =
       typeof body.fulfillmentStatus === "string" && body.fulfillmentStatus.trim()
-        ? body.fulfillmentStatus.trim()
+        ? body.fulfillmentStatus.trim().toLowerCase()
         : null;
 
     if (!orderStatus && !fulfillmentStatus) {
       return NextResponse.json(
         { ok: false, error: "يرجى تحديد حالة الطلب أو حالة التنفيذ." },
+        { status: 400 }
+      );
+    }
+
+    if (orderStatus && !ALLOWED_ORDER_STATUSES.has(orderStatus)) {
+      return NextResponse.json(
+        { ok: false, error: `حالة الطلب "${orderStatus}" غير مدعومة.` },
+        { status: 400 }
+      );
+    }
+
+    if (fulfillmentStatus && !ALLOWED_FULFILLMENT_STATUSES.has(fulfillmentStatus)) {
+      return NextResponse.json(
+        { ok: false, error: `حالة التنفيذ "${fulfillmentStatus}" غير مدعومة.` },
         { status: 400 }
       );
     }
@@ -175,8 +209,17 @@ export async function POST(
           { status: 503 }
         );
       }
+      const isDomainErr =
+        rpcErr.code === "22023" || rpcErr.code === "23514" || rpcErr.code === "P0002";
+      if (!isDomainErr) {
+        console.error(`ops_update_order_ops_status failed (#${orderId}):`, rpcErr.code, rpcErr.message);
+        return NextResponse.json(
+          { ok: false, error: `تعذّر تحديث حالة الطلب #${orderId} بسبب خطأ في قاعدة البيانات.` },
+          { status: 500 }
+        );
+      }
       return NextResponse.json(
-        { ok: false, error: `تعذّر تحديث حالة الطلب #${orderId}: ${rpcErr.message}` },
+        { ok: false, error: rpcErr.message },
         { status: 400 }
       );
     }

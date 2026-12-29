@@ -115,7 +115,7 @@ async function publishToFacebook(
         description: fullCaption,
         access_token: token,
       }),
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(35000),
     });
     const data = (await res.json()) as { id?: string; error?: { message?: string } };
     if (!res.ok || !data.id) throw new Error(`FB video failed: ${data.error?.message || res.status}`);

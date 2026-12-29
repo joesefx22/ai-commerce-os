@@ -1,15 +1,20 @@
 -- AI Commerce OS — 005: Shared Atomic Ops RPCs for Unified Dashboard
 -- Run once in Supabase SQL Editor (idempotent — safe to re-run).
 --
--- Invariants respected:
+-- Aligned with `ace-gear-store` (Payload CMS 3.88 on shared Supabase DB):
 --   1. Quad-state inventory (on_hand, reserved, quarantined, available GENERATED STORED):
 --      NEVER writes directly to `available`; enforces on_hand + delta >= reserved + quarantined.
+--      Introspects `public.variants` (`product_id` vs `parent_id`) so Payload ecommerce schemas work seamlessly.
 --   2. Append-only ledger (`inventory_movements`):
 --      NEVER updates or deletes rows; checks `idempotency_key` before applying and only INSERTs.
---   3. Enum/Text compatibility:
---      Introspects target column types from pg_attribute so updates/inserts succeed cleanly
---      whether Payload CMS 3 created Postgres ENUM types (`enum_*`) or plain text columns.
---   4. Security Definer Hardening (AGENTS.md §3.2):
+--      Introspects column names and types (enum/text) safely before writing.
+--   3. Order status & reservation integrity (`public.orders` + `public.inventory_reservations`):
+--      Introspects `public.orders` (`status` preferred, fallback `order_status`) and `fulfillment_status`.
+--      Validates inputs dynamically against live `pg_enum` labels when target columns are Postgres ENUMs.
+--      Protects quad-state inventory on direct SQL cancellation by blocking cancellation whenever active
+--      reservations exist in `public.inventory_reservations` (so stock is NEVER orphaned).
+--   4. C2B Sell Requests & Return Requests exact Payload state machines + dynamic `pg_enum` validation.
+--   5. Security Definer Hardening (AGENTS.md §3.2):
 --      SET search_path = public, REVOKE ALL from public/anon/authenticated, GRANT to service_role.
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -31,9 +36,10 @@ declare
   v_key text := btrim(coalesce(p_idempotency_key, ''));
   v_reason text;
   v_existing_movement_id text;
+  v_row_count integer := 0;
   v_product_id integer;
   v_slug text;
-  v_enable_variants boolean;
+  v_enable_variants boolean := false;
   v_before_on_hand integer;
   v_new_on_hand integer;
   v_on_hand integer;
@@ -43,15 +49,27 @@ declare
   v_movement_type text;
   v_movement_id text;
 
+  v_products_reg regclass := to_regclass('public.products');
+  v_variants_reg regclass := to_regclass('public.variants');
   v_inv_reg regclass := to_regclass('public.inventory_movements');
+  v_variant_parent_col text;
+  v_variants_has_updated_at boolean := false;
+  v_products_has_updated_at boolean := false;
+  v_products_has_enable_variants boolean := false;
+
   v_type_col text;
   v_type_sql text;
   v_type_oid oid;
+  v_type_candidates text[];
+  v_candidate text;
+  v_valid_enum_labels text;
   v_delta_col text;
   v_reason_col text;
   v_before_col text;
   v_after_col text;
   v_actor_col text;
+  v_actor_oid oid;
+  v_actor_val text;
   v_has_product_id boolean := false;
   v_has_variant_id boolean := false;
   v_has_idempotency_key boolean := false;
@@ -60,15 +78,19 @@ declare
   v_insert_sql text;
 begin
   if v_key = '' then
-    raise exception 'p_idempotency_key is required' using errcode = '22023';
+    raise exception 'مفتاح منع التكرار (p_idempotency_key) مطلوب.' using errcode = '22023';
   end if;
 
   if p_delta is null or p_delta = 0 then
-    raise exception 'p_delta must be a non-zero integer' using errcode = '22023';
+    raise exception 'قيمة تعديل المخزون (p_delta) يجب أن تكون رقماً صحيحاً غير صفري.' using errcode = '22023';
   end if;
 
   if p_product_id is null and p_variant_id is null then
-    raise exception 'Either p_product_id or p_variant_id must be provided' using errcode = '22023';
+    raise exception 'يجب تحديد p_product_id أو p_variant_id.' using errcode = '22023';
+  end if;
+
+  if v_products_reg is null then
+    raise exception 'Table public.products does not exist' using errcode = '42P01';
   end if;
 
   v_reason := coalesce(
@@ -76,8 +98,44 @@ begin
     case when p_delta > 0 then 'dashboard_stock_arrival' else 'dashboard_stock_adjustment' end
   );
 
-  -- Serialize concurrent requests sharing the same idempotency_key
-  perform pg_advisory_xact_lock(hashtext('ops_adjust_stock:' || v_key));
+  -- Introspect products & variants columns safely (Payload CMS uses product_id or parent_id on variants)
+  select exists (
+    select 1 from pg_attribute
+    where attrelid = v_products_reg and attnum > 0 and not attisdropped and attname = 'updated_at'
+  ) into v_products_has_updated_at;
+
+  select exists (
+    select 1 from pg_attribute
+    where attrelid = v_products_reg and attnum > 0 and not attisdropped and attname = 'enable_variants'
+  ) into v_products_has_enable_variants;
+
+  if p_variant_id is not null then
+    if v_variants_reg is null then
+      raise exception 'Table public.variants does not exist' using errcode = '42P01';
+    end if;
+
+    select a.attname into v_variant_parent_col
+    from pg_attribute a
+    where a.attrelid = v_variants_reg
+      and a.attnum > 0
+      and not a.attisdropped
+      and a.attname in ('product_id', 'parent_id')
+    order by array_position(array['product_id', 'parent_id'], a.attname::text)
+    limit 1;
+
+    if v_variant_parent_col is null then
+      raise exception 'Table public.variants is missing product_id/parent_id foreign key column'
+        using errcode = '42703';
+    end if;
+
+    select exists (
+      select 1 from pg_attribute
+      where attrelid = v_variants_reg and attnum > 0 and not attisdropped and attname = 'updated_at'
+    ) into v_variants_has_updated_at;
+  end if;
+
+  -- Serialize concurrent requests sharing the same idempotency_key (64-bit advisory lock)
+  perform pg_advisory_xact_lock(hashtextextended('ops_adjust_stock:' || v_key, 0));
 
   -- 1) Idempotency check against append-only inventory_movements
   if v_inv_reg is not null then
@@ -91,18 +149,21 @@ begin
     ) into v_has_idempotency_key;
 
     if v_has_idempotency_key then
-      execute format(
-        'select id::text from public.inventory_movements where idempotency_key = %L limit 1',
-        v_key
-      ) into v_existing_movement_id;
+      execute 'select id::text from public.inventory_movements where idempotency_key = $1 limit 1'
+        into v_existing_movement_id
+        using v_key;
 
       if v_existing_movement_id is not null then
         if p_variant_id is not null then
-          select v.product_id, p.slug, v.on_hand, v.reserved, v.quarantined, v.available
+          execute format(
+            'select v.%1$I::integer, p.slug::text, v.on_hand, v.reserved, v.quarantined, v.available
+             from public.variants v
+             left join public.products p on p.id = v.%1$I
+             where v.id = $1',
+            v_variant_parent_col
+          )
           into v_product_id, v_slug, v_on_hand, v_reserved, v_quarantined, v_available
-          from public.variants v
-          left join public.products p on p.id = v.product_id
-          where v.id = p_variant_id;
+          using p_variant_id;
         else
           select p.id, p.slug, p.on_hand, p.reserved, p.quarantined, p.available
           into v_product_id, v_slug, v_on_hand, v_reserved, v_quarantined, v_available
@@ -130,65 +191,101 @@ begin
 
   -- 2) Lock target row FOR UPDATE and validate quad-state invariant
   if p_variant_id is not null then
-    select product_id, coalesce(on_hand, 0), coalesce(reserved, 0), coalesce(quarantined, 0)
+    execute format(
+      'select %I::integer, coalesce(on_hand, 0), coalesce(reserved, 0), coalesce(quarantined, 0)
+       from public.variants
+       where id = $1
+       for update',
+      v_variant_parent_col
+    )
     into v_product_id, v_before_on_hand, v_reserved, v_quarantined
-    from public.variants
-    where id = p_variant_id
-    for update;
+    using p_variant_id;
 
-    if not found then
-      raise exception 'Variant % not found', p_variant_id using errcode = 'P0002';
+    get diagnostics v_row_count = row_count;
+    if v_row_count = 0 then
+      raise exception 'المتغير (Variant #%) غير موجود.', p_variant_id using errcode = 'P0002';
     end if;
 
-    if p_product_id is not null and v_product_id <> p_product_id then
-      raise exception 'Variant % does not belong to product %', p_variant_id, p_product_id
+    if p_product_id is not null and v_product_id is not null and v_product_id <> p_product_id then
+      raise exception 'المتغير #% لا يتبع المنتج #%.', p_variant_id, p_product_id
         using errcode = '22023';
     end if;
 
-    select slug into v_slug from public.products where id = v_product_id;
+    if v_product_id is not null then
+      select slug::text into v_slug from public.products where id = v_product_id;
+    end if;
 
     v_new_on_hand := v_before_on_hand + p_delta;
     if v_new_on_hand < 0 or v_new_on_hand < (v_reserved + v_quarantined) then
-      raise exception 'Cannot reduce on_hand below reserved + quarantined (on_hand=%, delta=%, reserved=%, quarantined=%)',
+      raise exception 'لا يمكن خفض المخزون الفعلي (on_hand) تحت مجموع المحجوز وتحت الفحص (on_hand=%, delta=%, reserved=%, quarantined=%).',
         v_before_on_hand, p_delta, v_reserved, v_quarantined
         using errcode = '23514';
     end if;
 
-    update public.variants
-    set on_hand = v_new_on_hand,
-        updated_at = now()
-    where id = p_variant_id
-    returning on_hand, reserved, quarantined, available
-    into v_on_hand, v_reserved, v_quarantined, v_available;
+    if v_variants_has_updated_at then
+      update public.variants
+      set on_hand = v_new_on_hand,
+          updated_at = now()
+      where id = p_variant_id
+      returning on_hand, reserved, quarantined, available
+      into v_on_hand, v_reserved, v_quarantined, v_available;
+    else
+      update public.variants
+      set on_hand = v_new_on_hand
+      where id = p_variant_id
+      returning on_hand, reserved, quarantined, available
+      into v_on_hand, v_reserved, v_quarantined, v_available;
+    end if;
   else
-    select id, slug, coalesce(enable_variants, false), coalesce(on_hand, 0), coalesce(reserved, 0), coalesce(quarantined, 0)
-    into v_product_id, v_slug, v_enable_variants, v_before_on_hand, v_reserved, v_quarantined
-    from public.products
-    where id = p_product_id
-    for update;
+    if v_products_has_enable_variants then
+      execute
+        'select id, slug::text, coalesce(enable_variants, false), coalesce(on_hand, 0), coalesce(reserved, 0), coalesce(quarantined, 0)
+         from public.products
+         where id = $1
+         for update'
+      into v_product_id, v_slug, v_enable_variants, v_before_on_hand, v_reserved, v_quarantined
+      using p_product_id;
+    else
+      execute
+        'select id, slug::text, false, coalesce(on_hand, 0), coalesce(reserved, 0), coalesce(quarantined, 0)
+         from public.products
+         where id = $1
+         for update'
+      into v_product_id, v_slug, v_enable_variants, v_before_on_hand, v_reserved, v_quarantined
+      using p_product_id;
+    end if;
 
-    if not found then
-      raise exception 'Product % not found', p_product_id using errcode = 'P0002';
+    get diagnostics v_row_count = row_count;
+    if v_row_count = 0 then
+      raise exception 'المنتج #% غير موجود.', p_product_id using errcode = 'P0002';
     end if;
 
     if v_enable_variants then
-      raise exception 'Product % has enable_variants = true; specify p_variant_id to adjust stock', p_product_id
+      raise exception 'المنتج #% يعتمد على مقاسات/متغيرات (enable_variants = true) — يجب تحديد p_variant_id.', p_product_id
         using errcode = '22023';
     end if;
 
     v_new_on_hand := v_before_on_hand + p_delta;
     if v_new_on_hand < 0 or v_new_on_hand < (v_reserved + v_quarantined) then
-      raise exception 'Cannot reduce on_hand below reserved + quarantined (on_hand=%, delta=%, reserved=%, quarantined=%)',
+      raise exception 'لا يمكن خفض المخزون الفعلي (on_hand) تحت مجموع المحجوز وتحت الفحص (on_hand=%, delta=%, reserved=%, quarantined=%).',
         v_before_on_hand, p_delta, v_reserved, v_quarantined
         using errcode = '23514';
     end if;
 
-    update public.products
-    set on_hand = v_new_on_hand,
-        updated_at = now()
-    where id = p_product_id
-    returning on_hand, reserved, quarantined, available
-    into v_on_hand, v_reserved, v_quarantined, v_available;
+    if v_products_has_updated_at then
+      update public.products
+      set on_hand = v_new_on_hand,
+          updated_at = now()
+      where id = p_product_id
+      returning on_hand, reserved, quarantined, available
+      into v_on_hand, v_reserved, v_quarantined, v_available;
+    else
+      update public.products
+      set on_hand = v_new_on_hand
+      where id = p_product_id
+      returning on_hand, reserved, quarantined, available
+      into v_on_hand, v_reserved, v_quarantined, v_available;
+    end if;
   end if;
 
   -- 3) Append movement row to immutable inventory_movements ledger
@@ -205,16 +302,30 @@ begin
     order by array_position(array['movement_type', 'type', 'event_type', 'kind'], a.attname::text)
     limit 1;
 
-    -- If movement type column is a Postgres ENUM and 'arrival' is not in it, fall back to 'adjustment'
+    -- Resolve movement_type against live Postgres ENUM labels when applicable
     if v_type_oid is not null and exists (select 1 from pg_enum e where e.enumtypid = v_type_oid) then
-      if not exists (
-        select 1 from pg_enum e where e.enumtypid = v_type_oid and e.enumlabel = v_movement_type
-      ) then
+      v_type_candidates := case
+        when p_delta > 0 then array['arrival', 'restock', 'stock_in', 'purchase', 'adjustment', 'manual_adjustment']
+        else array['adjustment', 'manual_adjustment', 'deduction', 'shrinkage', 'write_off']
+      end;
+      v_movement_type := null;
+      foreach v_candidate in array v_type_candidates loop
         if exists (
-          select 1 from pg_enum e where e.enumtypid = v_type_oid and e.enumlabel = 'adjustment'
+          select 1 from pg_enum e where e.enumtypid = v_type_oid and e.enumlabel = v_candidate
         ) then
-          v_movement_type := 'adjustment';
+          v_movement_type := v_candidate;
+          exit;
         end if;
+      end loop;
+
+      if v_movement_type is null then
+        select string_agg(e.enumlabel, ', ' order by e.enumsortorder)
+        into v_valid_enum_labels
+        from pg_enum e
+        where e.enumtypid = v_type_oid;
+        raise exception 'تعذّر مطابقة نوع حركة المخزون مع قيم Enum في inventory_movements (%).',
+          coalesce(v_valid_enum_labels, '')
+          using errcode = '22023';
       end if;
     end if;
 
@@ -228,6 +339,7 @@ begin
     select a.attname into v_reason_col
     from pg_attribute a
     where a.attrelid = v_inv_reg and a.attnum > 0 and not a.attisdropped
+      and a.atttypid in ('text'::regtype, 'varchar'::regtype, 'bpchar'::regtype)
       and a.attname in ('reason', 'notes', 'note', 'description')
     order by array_position(array['reason', 'notes', 'note', 'description'], a.attname::text)
     limit 1;
@@ -235,23 +347,52 @@ begin
     select a.attname into v_before_col
     from pg_attribute a
     where a.attrelid = v_inv_reg and a.attnum > 0 and not a.attisdropped
-      and a.attname in ('before_on_hand', 'on_hand_before', 'previous_on_hand')
-    order by array_position(array['before_on_hand', 'on_hand_before', 'previous_on_hand'], a.attname::text)
+      and a.attname in ('before_on_hand', 'on_hand_before', 'previous_on_hand', 'quantity_before')
+    order by array_position(
+      array['before_on_hand', 'on_hand_before', 'previous_on_hand', 'quantity_before'],
+      a.attname::text
+    )
     limit 1;
 
     select a.attname into v_after_col
     from pg_attribute a
     where a.attrelid = v_inv_reg and a.attnum > 0 and not a.attisdropped
-      and a.attname in ('after_on_hand', 'on_hand_after', 'new_on_hand')
-    order by array_position(array['after_on_hand', 'on_hand_after', 'new_on_hand'], a.attname::text)
+      and a.attname in ('after_on_hand', 'on_hand_after', 'new_on_hand', 'quantity_after')
+    order by array_position(
+      array['after_on_hand', 'on_hand_after', 'new_on_hand', 'quantity_after'],
+      a.attname::text
+    )
     limit 1;
 
-    select a.attname into v_actor_col
+    -- Only populate actor/source column if it is text-compatible (or enum accepting ops_dashboard/admin/system)
+    select a.attname, a.atttypid into v_actor_col, v_actor_oid
     from pg_attribute a
     where a.attrelid = v_inv_reg and a.attnum > 0 and not a.attisdropped
       and a.attname in ('actor', 'source', 'performed_by')
     order by array_position(array['actor', 'source', 'performed_by'], a.attname::text)
     limit 1;
+
+    if v_actor_col is not null then
+      if v_actor_oid in ('text'::regtype, 'varchar'::regtype, 'bpchar'::regtype) then
+        v_actor_val := quote_literal('ops_dashboard');
+      elsif exists (select 1 from pg_enum e where e.enumtypid = v_actor_oid) then
+        v_actor_val := null;
+        foreach v_candidate in array array['ops_dashboard', 'dashboard', 'admin', 'system'] loop
+          if exists (
+            select 1 from pg_enum e where e.enumtypid = v_actor_oid and e.enumlabel = v_candidate
+          ) then
+            v_actor_val := format('%L::%s', v_candidate, format_type(v_actor_oid, -1));
+            exit;
+          end if;
+        end loop;
+        if v_actor_val is null then
+          v_actor_col := null;
+        end if;
+      else
+        -- Skip non-text FK columns (e.g. integer/uuid user_id)
+        v_actor_col := null;
+      end if;
+    end if;
 
     select exists (
       select 1 from pg_attribute where attrelid = v_inv_reg and attnum > 0 and not attisdropped and attname = 'product_id'
@@ -301,9 +442,9 @@ begin
       v_vals := array_append(v_vals, v_on_hand::text);
     end if;
 
-    if v_actor_col is not null then
+    if v_actor_col is not null and v_actor_val is not null then
       v_cols := array_append(v_cols, quote_ident(v_actor_col));
-      v_vals := array_append(v_vals, quote_literal('ops_dashboard'));
+      v_vals := array_append(v_vals, v_actor_val);
     end if;
 
     if array_length(v_cols, 1) > 0 then
@@ -338,6 +479,9 @@ $$;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 2) Atomic Order Operational & Fulfillment Status Update RPC
+--    - Introspects `public.orders` for `status` (Payload CMS 3.88) vs `order_status`
+--    - Dynamically validates against live `pg_enum` labels
+--    - Blocks direct SQL cancellation when active `inventory_reservations` exist
 -- ─────────────────────────────────────────────────────────────────────────────
 create or replace function public.ops_update_order_ops_status(
   p_order_id integer,
@@ -352,100 +496,237 @@ as $$
 declare
   v_order_status text := nullif(lower(btrim(coalesce(p_order_status, ''))), '');
   v_fulfillment_status text := nullif(lower(btrim(coalesce(p_fulfillment_status, ''))), '');
-  v_orders_reg regclass := 'public.orders'::regclass;
+  v_orders_reg regclass := to_regclass('public.orders');
+  v_res_reg regclass := to_regclass('public.inventory_reservations');
+
+  v_order_status_col text;
   v_order_status_type text;
-  v_fulfillment_status_type text;
+  v_order_status_oid oid;
+  v_fulfillment_col text;
+  v_fulfillment_type text;
+  v_fulfillment_oid oid;
+  v_has_updated_at boolean := false;
+  v_valid_enum_labels text;
+
+  v_res_order_col text;
+  v_res_status_col text;
+  v_active_res_count integer := 0;
+
   v_sets text[] := array[]::text[];
+  v_ret_order_expr text;
+  v_ret_fulfill_expr text;
+  v_ret_updated_expr text;
   v_out_order_status text;
   v_out_fulfillment_status text;
   v_updated_at timestamptz;
 begin
   if p_order_id is null or p_order_id <= 0 then
-    raise exception 'Valid p_order_id is required' using errcode = '22023';
+    raise exception 'رقم الطلب (p_order_id) غير صالح.' using errcode = '22023';
   end if;
 
   if v_order_status is null and v_fulfillment_status is null then
-    raise exception 'At least one of p_order_status or p_fulfillment_status must be provided'
-      using errcode = '22023';
+    raise exception 'يرجى تحديد حالة الطلب أو حالة التنفيذ.' using errcode = '22023';
   end if;
 
-  if v_order_status is not null and not (
-    v_order_status = any(array[
-      'pending_confirmation',
-      'confirmed',
-      'processing',
-      'packed',
-      'ready_to_ship',
-      'shipped',
-      'delivered',
-      'completed',
-      'cancelled',
-      'refunded',
-      'returned'
-    ])
-  ) then
-    raise exception 'Invalid order_status: %', v_order_status using errcode = '22023';
+  if v_orders_reg is null then
+    raise exception 'Table public.orders does not exist' using errcode = '42P01';
   end if;
 
-  if v_fulfillment_status is not null and not (
-    v_fulfillment_status = any(array[
-      'unfulfilled',
-      'pending',
-      'processing',
-      'packing',
-      'packed',
-      'ready_to_ship',
-      'shipped',
-      'in_transit',
-      'out_for_delivery',
-      'delivered',
-      'failed',
-      'returned',
-      'cancelled'
-    ])
-  ) then
-    raise exception 'Invalid fulfillment_status: %', v_fulfillment_status using errcode = '22023';
+  -- Introspect `public.orders` status column (prefer Payload's `status`, fallback `order_status`)
+  select a.attname, format_type(a.atttypid, a.atttypmod), a.atttypid
+  into v_order_status_col, v_order_status_type, v_order_status_oid
+  from pg_attribute a
+  where a.attrelid = v_orders_reg
+    and a.attnum > 0
+    and not a.attisdropped
+    and a.attname in ('status', 'order_status')
+  order by array_position(array['status', 'order_status'], a.attname::text)
+  limit 1;
+
+  select a.attname, format_type(a.atttypid, a.atttypmod), a.atttypid
+  into v_fulfillment_col, v_fulfillment_type, v_fulfillment_oid
+  from pg_attribute a
+  where a.attrelid = v_orders_reg
+    and a.attnum > 0
+    and not a.attisdropped
+    and a.attname = 'fulfillment_status'
+  limit 1;
+
+  select exists (
+    select 1 from pg_attribute
+    where attrelid = v_orders_reg and attnum > 0 and not attisdropped and attname = 'updated_at'
+  ) into v_has_updated_at;
+
+  -- Validate order status against allowlist + live pg_enum labels (when column is ENUM)
+  if v_order_status is not null then
+    if v_order_status_col is null then
+      raise exception 'عمود حالة الطلب (status / order_status) غير موجود في جدول public.orders.'
+        using errcode = '42703';
+    end if;
+
+    if not (
+      v_order_status = any(array[
+        'pending_confirmation',
+        'confirmed',
+        'processing',
+        'delivered',
+        'completed',
+        'cancelled',
+        'exception'
+      ])
+    ) then
+      raise exception 'حالة الطلب غير صالحة: %', v_order_status using errcode = '22023';
+    end if;
+
+    if exists (select 1 from pg_enum e where e.enumtypid = v_order_status_oid) then
+      if not exists (
+        select 1 from pg_enum e where e.enumtypid = v_order_status_oid and e.enumlabel = v_order_status
+      ) then
+        select string_agg(e.enumlabel, ', ' order by e.enumsortorder)
+        into v_valid_enum_labels
+        from pg_enum e
+        where e.enumtypid = v_order_status_oid;
+
+        raise exception 'حالة الطلب "%" غير مدعومة في جدول orders. القيم المسموحة: %',
+          v_order_status, coalesce(v_valid_enum_labels, '')
+          using errcode = '22023';
+      end if;
+    end if;
   end if;
 
-  -- Lock order row before mutating
+  -- Validate fulfillment_status against allowlist + live pg_enum labels (when column is ENUM)
+  if v_fulfillment_status is not null then
+    if v_fulfillment_col is null then
+      raise exception 'عمود حالة التنفيذ (fulfillment_status) غير موجود في جدول public.orders.'
+        using errcode = '42703';
+    end if;
+
+    if not (
+      v_fulfillment_status = any(array[
+        'unfulfilled',
+        'preparing',
+        'shipped',
+        'delivered',
+        'returned',
+        'cancelled'
+      ])
+    ) then
+      raise exception 'حالة التنفيذ غير صالحة: %', v_fulfillment_status using errcode = '22023';
+    end if;
+
+    if exists (select 1 from pg_enum e where e.enumtypid = v_fulfillment_oid) then
+      if not exists (
+        select 1 from pg_enum e where e.enumtypid = v_fulfillment_oid and e.enumlabel = v_fulfillment_status
+      ) then
+        select string_agg(e.enumlabel, ', ' order by e.enumsortorder)
+        into v_valid_enum_labels
+        from pg_enum e
+        where e.enumtypid = v_fulfillment_oid;
+
+        raise exception 'حالة التنفيذ "%" غير مدعومة في جدول orders. القيم المسموحة: %',
+          v_fulfillment_status, coalesce(v_valid_enum_labels, '')
+          using errcode = '22023';
+      end if;
+    end if;
+  end if;
+
+  -- Lock order row FOR UPDATE before mutating
   perform 1 from public.orders where id = p_order_id for update;
   if not found then
-    raise exception 'Order % not found', p_order_id using errcode = 'P0002';
+    raise exception 'الطلب #% غير موجود.', p_order_id using errcode = 'P0002';
+  end if;
+
+  -- Quad-state inventory protection on direct SQL cancellation:
+  -- Never allow direct cancellation while active inventory_reservations exist for this order,
+  -- otherwise `reserved` stays orphaned and `available` becomes permanently understated.
+  if (v_order_status = 'cancelled' or v_fulfillment_status = 'cancelled') and v_res_reg is not null then
+    select a.attname into v_res_order_col
+    from pg_attribute a
+    where a.attrelid = v_res_reg
+      and a.attnum > 0
+      and not a.attisdropped
+      and a.attname in ('order_id', 'order')
+    order by array_position(array['order_id', 'order'], a.attname::text)
+    limit 1;
+
+    select a.attname into v_res_status_col
+    from pg_attribute a
+    where a.attrelid = v_res_reg
+      and a.attnum > 0
+      and not a.attisdropped
+      and a.attname in ('status', 'reservation_status')
+    order by array_position(array['status', 'reservation_status'], a.attname::text)
+    limit 1;
+
+    if v_res_order_col is not null and v_res_status_col is not null then
+      execute format(
+        'select 1 from public.inventory_reservations where %I = $1 and lower(%I::text) in (''active'', ''reserved'', ''held'') for update',
+        v_res_order_col,
+        v_res_status_col
+      ) using p_order_id;
+      get diagnostics v_active_res_count = row_count;
+    elsif v_res_order_col is not null then
+      execute format(
+        'select 1 from public.inventory_reservations where %I = $1 for update',
+        v_res_order_col
+      ) using p_order_id;
+      get diagnostics v_active_res_count = row_count;
+    end if;
+
+    if v_active_res_count > 0 then
+      raise exception
+        'لا يمكن إلغاء الطلب #% مباشرة من غرفة العمليات لوجود % حجز مخزون نشط (inventory_reservations). يرجى تنفيذ الإلغاء من لوحة Ace Gear Store (/admin) لتحرير المخزون المحجوز بأمان ومنع تعليق القطع.',
+        p_order_id,
+        v_active_res_count
+        using errcode = '23514';
+    end if;
   end if;
 
   if v_order_status is not null then
-    select format_type(atttypid, atttypmod) into v_order_status_type
-    from pg_attribute
-    where attrelid = v_orders_reg and attname = 'order_status' and attnum > 0 and not attisdropped;
-
     v_sets := array_append(
       v_sets,
-      format('order_status = %L::%s', v_order_status, coalesce(v_order_status_type, 'text'))
+      format('%I = %L::%s', v_order_status_col, v_order_status, coalesce(v_order_status_type, 'text'))
     );
   end if;
 
   if v_fulfillment_status is not null then
-    select format_type(atttypid, atttypmod) into v_fulfillment_status_type
-    from pg_attribute
-    where attrelid = v_orders_reg and attname = 'fulfillment_status' and attnum > 0 and not attisdropped;
-
     v_sets := array_append(
       v_sets,
-      format('fulfillment_status = %L::%s', v_fulfillment_status, coalesce(v_fulfillment_status_type, 'text'))
+      format('%I = %L::%s', v_fulfillment_col, v_fulfillment_status, coalesce(v_fulfillment_type, 'text'))
     );
   end if;
 
-  v_sets := array_append(v_sets, 'updated_at = now()');
+  if v_has_updated_at then
+    v_sets := array_append(v_sets, 'updated_at = now()');
+  end if;
+
+  v_ret_order_expr := case
+    when v_order_status_col is not null then format('%I::text', v_order_status_col)
+    else 'null::text'
+  end;
+  v_ret_fulfill_expr := case
+    when v_fulfillment_col is not null then format('%I::text', v_fulfillment_col)
+    else 'null::text'
+  end;
+  v_ret_updated_expr := case
+    when v_has_updated_at then 'updated_at'
+    else 'now()'
+  end;
 
   execute format(
-    'update public.orders set %s where id = %s returning order_status::text, fulfillment_status::text, updated_at',
+    'update public.orders set %s where id = $1 returning %s, %s, %s',
     array_to_string(v_sets, ', '),
-    p_order_id
-  ) into v_out_order_status, v_out_fulfillment_status, v_updated_at;
+    v_ret_order_expr,
+    v_ret_fulfill_expr,
+    v_ret_updated_expr
+  )
+  into v_out_order_status, v_out_fulfillment_status, v_updated_at
+  using p_order_id;
 
   return jsonb_build_object(
     'ok', true,
     'order_id', p_order_id,
+    'status_column', v_order_status_col,
     'order_status', v_out_order_status,
     'fulfillment_status', v_out_fulfillment_status,
     'updated_at', v_updated_at
@@ -455,6 +736,8 @@ $$;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 3) Safe C2B Sell Requests / Return Requests Status Transition RPC
+--    - Aligned with exact `ace-gear-store` Payload CMS 3.88 state machines
+--    - Dynamically validates against live `pg_enum` labels when column is ENUM
 -- ─────────────────────────────────────────────────────────────────────────────
 create or replace function public.ops_update_request_status(
   p_table text,
@@ -472,7 +755,10 @@ declare
   v_status text := lower(btrim(coalesce(p_status, '')));
   v_notes text := nullif(btrim(coalesce(p_notes, '')), '');
   v_reg regclass;
+  v_row_count integer := 0;
   v_status_type text;
+  v_status_oid oid;
+  v_valid_enum_labels text;
   v_notes_col text;
   v_has_updated_at boolean := false;
   v_sets text[] := array[]::text[];
@@ -481,57 +767,50 @@ declare
 begin
   -- Strict table allowlist
   if v_table not in ('sell_requests', 'return_requests') then
-    raise exception 'Table "%" is not allowed', p_table using errcode = '22023';
+    raise exception 'الجدول "%" غير مسموح به.', p_table using errcode = '22023';
   end if;
 
   if p_id is null or p_id <= 0 then
-    raise exception 'Valid p_id is required' using errcode = '22023';
+    raise exception 'معرّف الطلب (p_id) غير صالح.' using errcode = '22023';
   end if;
 
   if v_status = '' then
-    raise exception 'p_status is required' using errcode = '22023';
+    raise exception 'الحالة الجديدة (p_status) مطلوبة.' using errcode = '22023';
   end if;
 
   if v_table = 'sell_requests' and not (
     v_status = any(array[
-      'pending',
-      'new',
+      'submitted',
       'under_review',
-      'reviewing',
-      'quoted',
       'offer_sent',
-      'approved',
       'accepted',
-      'inspection_scheduled',
+      'item_received',
       'inspected',
+      'ownership_transferred',
+      'payout_pending',
       'completed',
-      'paid',
       'rejected',
       'cancelled'
     ])
   ) then
-    raise exception 'Invalid sell_requests status: %', v_status using errcode = '22023';
+    raise exception 'حالة طلب البيع (sell_requests) غير صالحة: %', v_status using errcode = '22023';
   end if;
 
   if v_table = 'return_requests' and not (
     v_status = any(array[
-      'pending',
       'requested',
+      'pending',
       'under_review',
-      'reviewing',
       'approved',
-      'pickup_scheduled',
-      'received',
-      'inspecting',
-      'quarantined',
-      'restocked',
+      'item_received',
+      'inspected',
       'refunded',
       'completed',
       'rejected',
       'cancelled'
     ])
   ) then
-    raise exception 'Invalid return_requests status: %', v_status using errcode = '22023';
+    raise exception 'حالة طلب الاسترجاع (return_requests) غير صالحة: %', v_status using errcode = '22023';
   end if;
 
   v_reg := to_regclass('public.' || v_table);
@@ -539,15 +818,38 @@ begin
     raise exception 'Table public.% does not exist', v_table using errcode = '42P01';
   end if;
 
-  -- Lock target record FOR UPDATE
-  execute format('select 1 from public.%I where id = %s for update', v_table, p_id);
-  if not found then
-    raise exception 'Record % not found in %', p_id, v_table using errcode = 'P0002';
+  select format_type(a.atttypid, a.atttypmod), a.atttypid
+  into v_status_type, v_status_oid
+  from pg_attribute a
+  where a.attrelid = v_reg and a.attname = 'status' and a.attnum > 0 and not a.attisdropped
+  limit 1;
+
+  if v_status_oid is null then
+    raise exception 'عمود status غير موجود في جدول public.%', v_table using errcode = '42703';
   end if;
 
-  select format_type(atttypid, atttypmod) into v_status_type
-  from pg_attribute
-  where attrelid = v_reg and attname = 'status' and attnum > 0 and not attisdropped;
+  -- Validate dynamically against live Postgres ENUM labels when column is ENUM
+  if exists (select 1 from pg_enum e where e.enumtypid = v_status_oid) then
+    if not exists (
+      select 1 from pg_enum e where e.enumtypid = v_status_oid and e.enumlabel = v_status
+    ) then
+      select string_agg(e.enumlabel, ', ' order by e.enumsortorder)
+      into v_valid_enum_labels
+      from pg_enum e
+      where e.enumtypid = v_status_oid;
+
+      raise exception 'الحالة "%" غير مدعومة في جدول %. القيم المسموحة: %',
+        v_status, v_table, coalesce(v_valid_enum_labels, '')
+        using errcode = '22023';
+    end if;
+  end if;
+
+  -- Lock target record FOR UPDATE (use GET DIAGNOSTICS ROW_COUNT; EXECUTE does not update FOUND)
+  execute format('select 1 from public.%I where id = $1 for update', v_table) using p_id;
+  get diagnostics v_row_count = row_count;
+  if v_row_count = 0 then
+    raise exception 'السجل #% غير موجود في جدول %.', p_id, v_table using errcode = 'P0002';
+  end if;
 
   v_sets := array_append(
     v_sets,
@@ -558,6 +860,7 @@ begin
     select a.attname into v_notes_col
     from pg_attribute a
     where a.attrelid = v_reg and a.attnum > 0 and not a.attisdropped
+      and a.atttypid in ('text'::regtype, 'varchar'::regtype, 'bpchar'::regtype)
       and a.attname in ('admin_notes', 'internal_notes', 'review_notes', 'resolution_notes', 'notes', 'note')
     order by array_position(
       array['admin_notes', 'internal_notes', 'review_notes', 'resolution_notes', 'notes', 'note'],
@@ -580,11 +883,12 @@ begin
   end if;
 
   execute format(
-    'update public.%I set %s where id = %s returning status::text',
+    'update public.%I set %s where id = $1 returning status::text',
     v_table,
-    array_to_string(v_sets, ', '),
-    p_id
-  ) into v_out_status;
+    array_to_string(v_sets, ', ')
+  )
+  into v_out_status
+  using p_id;
 
   return jsonb_build_object(
     'ok', true,

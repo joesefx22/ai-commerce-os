@@ -255,11 +255,26 @@ function isSafePublicUrl(raw: string): URL | null {
   try {
     const u = new URL(raw.trim());
     if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    const host = u.hostname.toLowerCase();
+    if (u.username || u.password) return null;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (
+      !host ||
       host === "localhost" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host === "::" ||
       host.endsWith(".local") ||
-      /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+      host.endsWith(".internal") ||
+      host.endsWith(".localhost") ||
+      host.startsWith("fe80:") ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("::ffff:") ||
+      /^\d+$/.test(host) ||
+      /^0x[0-9a-f]+$/i.test(host) ||
+      /^(0\.|127\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
+        host
+      )
     ) {
       return null;
     }

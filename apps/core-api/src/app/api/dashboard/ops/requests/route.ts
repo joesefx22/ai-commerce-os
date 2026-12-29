@@ -7,6 +7,34 @@ import { requireDashboardSession } from "@/lib/security/dashboard-auth";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+const ALLOWED_REQUEST_STATUSES: Record<"sell_requests" | "return_requests", Set<string>> = {
+  sell_requests: new Set([
+    "submitted",
+    "under_review",
+    "offer_sent",
+    "accepted",
+    "item_received",
+    "inspected",
+    "ownership_transferred",
+    "payout_pending",
+    "completed",
+    "rejected",
+    "cancelled",
+  ]),
+  return_requests: new Set([
+    "requested",
+    "pending",
+    "under_review",
+    "approved",
+    "item_received",
+    "inspected",
+    "refunded",
+    "completed",
+    "rejected",
+    "cancelled",
+  ]),
+};
+
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const auth = await requireDashboardSession();
   if (!auth.ok) return auth.response;
@@ -36,9 +64,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ ok: false, error: "معرّف الطلب غير صالح." }, { status: 400 });
   }
 
-  const status = String(body.status || "").trim();
+  const status = String(body.status || "").trim().toLowerCase();
   if (!status) {
     return NextResponse.json({ ok: false, error: "الحالة الجديدة مطلوبة." }, { status: 400 });
+  }
+  if (!ALLOWED_REQUEST_STATUSES[table].has(status)) {
+    return NextResponse.json(
+      { ok: false, error: `الحالة "${status}" غير مسموحة لجدول ${table}.` },
+      { status: 400 }
+    );
   }
 
   const notes =
@@ -68,8 +102,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         { status: 503 }
       );
     }
+    const isDomainErr =
+      rpcErr.code === "22023" || rpcErr.code === "23514" || rpcErr.code === "P0002";
+    if (!isDomainErr) {
+      console.error(`ops_update_request_status failed (${table}#${id}):`, rpcErr.code, rpcErr.message);
+      return NextResponse.json(
+        { ok: false, error: `تعذّر تحديث الطلب #${id} بسبب خطأ في قاعدة البيانات.` },
+        { status: 500 }
+      );
+    }
     return NextResponse.json(
-      { ok: false, error: `تعذّر تحديث الطلب #${id}: ${rpcErr.message}` },
+      { ok: false, error: rpcErr.message },
       { status: 400 }
     );
   }

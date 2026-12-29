@@ -17,8 +17,8 @@ function normalizeCommandText(raw: string): string {
 function isAuthorizedAdminChat(chatId: string, explicitAdminId?: string): boolean {
   const adminId = (explicitAdminId || getAdminChatId()).trim();
   if (!adminId) {
-    // Fail closed whenever ADMIN_CHAT_ID is missing in production (and reject unknown senders).
-    return process.env.NODE_ENV !== "production" && false;
+    // Fail closed whenever ADMIN_CHAT_ID is missing.
+    return false;
   }
   return chatId === adminId;
 }

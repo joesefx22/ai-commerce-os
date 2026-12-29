@@ -179,6 +179,18 @@ export async function handleSocialCallback(cb: TelegramCallbackQueryLike): Promi
   const postBrand = getBrandConfig(post.client_id);
 
   if (action === "cancel") {
+    if (post.status === "published" || post.status === "publishing") {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ لا يمكن إلغاء بوست ${postBrand.brandName} لأنه ${post.status === "published" ? "تم نشره بالفعل" : "قيد النشر حالياً"}.`
+      );
+      return true;
+    }
+    if (post.status === "cancelled") {
+      await sendTelegramMessage(chatId, `ℹ️ بوست ${postBrand.brandName} ملغي بالفعل.`);
+      return true;
+    }
+
     const cleaned = await cleanupPostCloudinaryMedia(post.media_items || []);
     const { error: cancelErr } = await db
       .from("social_posts")
@@ -204,6 +216,14 @@ export async function handleSocialCallback(cb: TelegramCallbackQueryLike): Promi
   }
 
   if (action === "sched") {
+    if (post.status === "published" || post.status === "cancelled" || post.status === "publishing") {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ لا يمكن جدولة بوست ${postBrand.brandName} لأن حالته الحالية (${post.status}).`
+      );
+      return true;
+    }
+
     const slot = getNextCairoSchedule(20, 0);
     const { error: schedErr } = await db
       .from("social_posts")
@@ -607,18 +627,27 @@ export async function handleSocialCommand(
       mediaItems.push({ url: up.url, public_id: up.publicId, resource_type: "image" });
     }
 
-    const smart = await generateSmartSocialPost({ rawNote, postType, clientId: brand.id });
-    const draft = await saveSocialDraft({
-      clientId: brand.id,
-      postType,
-      contentPillar: smart.contentPillar,
-      title: rawNote.slice(0, 60) || `${brand.brandName} Social Post`,
-      caption: smart.caption,
-      hashtags: smart.hashtags,
-      mediaItems,
-      utmUrl: smart.utmUrl,
-      chatId,
-    });
+    let smart: Awaited<ReturnType<typeof generateSmartSocialPost>>;
+    let draft: SocialPostRecord;
+    try {
+      smart = await generateSmartSocialPost({ rawNote, postType, clientId: brand.id });
+      draft = await saveSocialDraft({
+        clientId: brand.id,
+        postType,
+        contentPillar: smart.contentPillar,
+        title: rawNote.slice(0, 60) || `${brand.brandName} Social Post`,
+        caption: smart.caption,
+        hashtags: smart.hashtags,
+        mediaItems,
+        utmUrl: smart.utmUrl,
+        chatId,
+      });
+    } catch (err) {
+      if (mediaItems.length > 0) {
+        await cleanupPostCloudinaryMedia(mediaItems).catch(() => false);
+      }
+      throw err;
+    }
 
     await sendTelegramMessage(
       chatId,

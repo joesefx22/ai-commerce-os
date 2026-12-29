@@ -387,7 +387,9 @@ function normalizeRequestRow(
   return {
     id,
     table,
-    status: pickString(row, ["status", "review_status"]) || "pending",
+    status:
+      pickString(row, ["status", "review_status"]) ||
+      (table === "sell_requests" ? "submitted" : "requested"),
     customerName:
       pickString(row, ["customer_name", "seller_name", "full_name", "name"]) || "عميل",
     customerPhone: pickString(row, ["customer_phone", "seller_phone", "phone", "whatsapp"]),
@@ -563,7 +565,7 @@ export async function loadDashboardOverview(
             id: pickNumber(o, ["id"]) ?? 0,
             customerName: pickString(o, ["customer_name"]) || "عميل",
             customerPhone: pickString(o, ["customer_phone"]) || "—",
-            orderStatus: pickString(o, ["order_status"]) || "pending_confirmation",
+            orderStatus: pickString(o, ["order_status", "status"]) || "pending_confirmation",
             fulfillmentStatus: pickString(o, ["fulfillment_status"]) || "unfulfilled",
             paymentMethod: pickString(o, ["payment_method"]) || "cod",
             paymentStatus: pickString(o, ["payment_status"]) || "pending",

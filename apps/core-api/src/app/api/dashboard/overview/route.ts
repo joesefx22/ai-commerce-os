@@ -23,15 +23,18 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   try {
     const overview = await loadDashboardOverview(brandId, { includeHealth });
-    return NextResponse.json({ ok: true, data: overview });
+    return NextResponse.json(
+      { ok: true, data: overview },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err) {
     console.error("GET /api/dashboard/overview failed:", err);
     return NextResponse.json(
       {
         ok: false,
-        error: err instanceof Error ? err.message : "تعذّر تحميل بيانات لوحة العمليات.",
+        error: "تعذّر تحميل بيانات لوحة العمليات حالياً.",
       },
-      { status: 500 }
+      { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

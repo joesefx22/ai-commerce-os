@@ -54,6 +54,13 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
     const key = `order-status-${order.id}`;
     const orderStatus = orderStatusDrafts[order.id] ?? order.orderStatus;
     const fulfillmentStatus = fulfillmentDrafts[order.id] ?? order.fulfillmentStatus;
+    const orderChanged = orderStatus !== order.orderStatus;
+    const fulfillmentChanged = fulfillmentStatus !== order.fulfillmentStatus;
+
+    if (!orderChanged && !fulfillmentChanged) {
+      onNotify("warn", `لم يتم تغيير حالة الطلب #${order.id} بعد.`);
+      return;
+    }
 
     setBusyKey(key);
     try {
@@ -62,8 +69,8 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_status",
-          orderStatus,
-          fulfillmentStatus,
+          orderStatus: orderChanged ? orderStatus : undefined,
+          fulfillmentStatus: fulfillmentChanged ? fulfillmentStatus : undefined,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {
@@ -75,6 +82,16 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
         onNotify("error", json.error || `فشل تحديث حالة الطلب #${order.id}`);
         return;
       }
+      setOrderStatusDrafts((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
+      setFulfillmentDrafts((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
       onNotify("ok", json.message || `تم تحديث الطلب #${order.id} بنجاح.`);
       await onRefresh();
     } catch {
@@ -185,6 +202,16 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
         onNotify("error", json.error || "تعذّر تحديث حالة الطلب.");
         return;
       }
+      setRequestStatusDrafts((prev) => {
+        const next = { ...prev };
+        delete next[draftKey];
+        return next;
+      });
+      setRequestNoteDrafts((prev) => {
+        const next = { ...prev };
+        delete next[draftKey];
+        return next;
+      });
       onNotify("ok", json.message || `تم تحديث الطلب #${reqItem.id}.`);
       await onRefresh();
     } catch {
@@ -292,7 +319,9 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
                           </option>
                         ))}
                         {!ORDER_STATUS_OPTIONS.some((o) => o.value === selectedOrderStatus) ? (
-                          <option value={selectedOrderStatus}>{selectedOrderStatus}</option>
+                          <option value={selectedOrderStatus}>
+                            الحالة: {statusLabelAr(selectedOrderStatus)}
+                          </option>
                         ) : null}
                       </select>
 
@@ -310,7 +339,9 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
                           </option>
                         ))}
                         {!FULFILLMENT_STATUS_OPTIONS.some((o) => o.value === selectedFulfillment) ? (
-                          <option value={selectedFulfillment}>{selectedFulfillment}</option>
+                          <option value={selectedFulfillment}>
+                            التنفيذ: {statusLabelAr(selectedFulfillment)}
+                          </option>
                         ) : null}
                       </select>
 
@@ -369,7 +400,10 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
           ) : (
             <div className="item-list">
               {ops.instapayProofs.map((proof) => {
-                const isPending = proof.status === "pending" || proof.status === "under_review";
+                const isPending =
+                  proof.status === "pending" ||
+                  proof.status === "under_review" ||
+                  proof.status === "submitted";
                 const isBusy = proof.orderId ? busyKey === `instapay-${proof.orderId}` : false;
                 return (
                   <div
@@ -682,7 +716,7 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
                           </option>
                         ))}
                         {!SELL_REQUEST_STATUS_OPTIONS.some((o) => o.value === selectedStatus) ? (
-                          <option value={selectedStatus}>{selectedStatus}</option>
+                          <option value={selectedStatus}>{statusLabelAr(selectedStatus)}</option>
                         ) : null}
                       </select>
 
@@ -771,7 +805,7 @@ export default function OperationsTab({ ops, onRefresh, onNotify }: OperationsTa
                           </option>
                         ))}
                         {!RETURN_REQUEST_STATUS_OPTIONS.some((o) => o.value === selectedStatus) ? (
-                          <option value={selectedStatus}>{selectedStatus}</option>
+                          <option value={selectedStatus}>{statusLabelAr(selectedStatus)}</option>
                         ) : null}
                       </select>
 

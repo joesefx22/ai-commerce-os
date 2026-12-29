@@ -181,7 +181,7 @@ export async function POST(req: NextRequest) {
     });
     if (txErr) {
       console.error("Failed inserting needs_review bank tx:", txErr.message);
-      return NextResponse.json({ ok: false, error: `DB audit insert failed: ${txErr.message}` }, { status: 500 });
+      return NextResponse.json({ ok: false, error: "Failed to persist bank transaction" }, { status: 500 });
     }
 
     if (balanceAfterMinor !== null && balanceAfterMinor !== undefined) {
@@ -230,7 +230,8 @@ export async function POST(req: NextRequest) {
   });
 
   if (rpcErr) {
-    return NextResponse.json({ ok: false, error: rpcErr.message }, { status: 500 });
+    console.error(`confirm_instapay_order_atomic failed for order #${matched.id}:`, rpcErr.message);
+    return NextResponse.json({ ok: false, error: "Order confirmation failed" }, { status: 500 });
   }
 
   try {

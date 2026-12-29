@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
       mappedStatus === "delivered"
         ? "delivered"
         : mappedStatus === "returned"
-          ? "failed"
+          ? "returned"
           : mappedStatus === "picked_up" || mappedStatus === "in_transit" || mappedStatus === "out_for_delivery"
             ? "shipped"
             : null;

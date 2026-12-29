@@ -76,7 +76,7 @@ export async function uploadToCloudinary(input: {
   const res = await fetch(endpoint, {
     method: "POST",
     body: form,
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(35000),
   });
 
   const data = (await res.json()) as Record<string, unknown>;

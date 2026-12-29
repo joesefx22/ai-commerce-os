@@ -31,42 +31,45 @@ export function hexToRgbString(hex: string): string {
 export const ORDER_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "pending_confirmation", label: "بانتظار التأكيد" },
   { value: "confirmed", label: "مؤكد" },
-  { value: "processing", label: "قيد التجهيز" },
-  { value: "shipped", label: "تم الشحن" },
   { value: "delivered", label: "تم التسليم" },
   { value: "cancelled", label: "ملغي" },
-  { value: "returned", label: "مرتجع" },
+  { value: "exception", label: "استثناء / مشكلة" },
 ];
 
 export const FULFILLMENT_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "unfulfilled", label: "غير منفّذ" },
-  { value: "packing", label: "قيد التغليف" },
+  { value: "preparing", label: "قيد التجهيز" },
   { value: "shipped", label: "مشحون" },
   { value: "delivered", label: "مُسلّم" },
-  { value: "failed", label: "تعذّر التسليم" },
   { value: "returned", label: "مرتجع" },
+  { value: "cancelled", label: "ملغي" },
 ];
 
 export const SELL_REQUEST_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "pending", label: "جديد / معلق" },
+  { value: "submitted", label: "تم التقديم" },
   { value: "under_review", label: "قيد المراجعة" },
-  { value: "quoted", label: "تم التسعير" },
-  { value: "approved", label: "موافق عليه" },
-  { value: "inspected", label: "تم الفحص" },
+  { value: "offer_sent", label: "تم إرسال عرض سعر" },
+  { value: "accepted", label: "مقبول من العميل" },
+  { value: "item_received", label: "وصلت القطعة للمخزن" },
+  { value: "inspected", label: "تم الفحص الفني" },
+  { value: "ownership_transferred", label: "تم نقل الملكية" },
+  { value: "payout_pending", label: "بانتظار صرف المستحقات" },
   { value: "completed", label: "مكتمل" },
   { value: "rejected", label: "مرفوض" },
   { value: "cancelled", label: "ملغي" },
 ];
 
 export const RETURN_REQUEST_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "pending", label: "طلب جديد" },
+  { value: "requested", label: "طلب استرجاع جديد" },
+  { value: "pending", label: "معلق" },
   { value: "under_review", label: "قيد المراجعة" },
   { value: "approved", label: "مقبول للاستلام" },
-  { value: "received", label: "وصل المخزن" },
-  { value: "quarantined", label: "تحت الفحص (Quarantine)" },
-  { value: "restocked", label: "أُعيد للمخزون" },
+  { value: "item_received", label: "وصلت القطعة للمخزن" },
+  { value: "inspected", label: "تم الفحص" },
   { value: "refunded", label: "تم رد المبلغ" },
+  { value: "completed", label: "مكتمل" },
   { value: "rejected", label: "مرفوض" },
+  { value: "cancelled", label: "ملغي" },
 ];
 
 export function statusLabelAr(status: string): string {
@@ -74,22 +77,31 @@ export function statusLabelAr(status: string): string {
     pending_confirmation: "بانتظار التأكيد",
     confirmed: "مؤكد",
     processing: "قيد التجهيز",
+    preparing: "قيد التجهيز",
     packed: "مجهّز",
     ready_to_ship: "جاهز للشحن",
     shipped: "مشحون",
     delivered: "تم التسليم",
     completed: "مكتمل",
     cancelled: "ملغي",
-    refunded: "مسترد",
+    exception: "استثناء / مشكلة",
+    refunded: "تم رد المبلغ",
     returned: "مرتجع",
     unfulfilled: "غير منفّذ",
     packing: "قيد التغليف",
     failed: "فشل",
     pending: "معلق",
+    requested: "طلب جديد",
+    submitted: "تم التقديم",
     paid: "مدفوع",
     draft: "مسودة",
     pending_approval: "بانتظار الموافقة",
-    approved: "معتمد",
+    approved: "مقبول",
+    offer_sent: "تم إرسال العرض",
+    accepted: "مقبول من العميل",
+    item_received: "وصلت للمخزن",
+    ownership_transferred: "تم نقل الملكية",
+    payout_pending: "بانتظار الصرف",
     scheduled: "مجدول",
     publishing: "جارٍ النشر",
     published: "منشور",
@@ -110,18 +122,42 @@ export function statusLabelAr(status: string): string {
 
 export function statusTone(status: string): "ok" | "warn" | "danger" | "accent" {
   if (
-    ["paid", "published", "delivered", "completed", "approved", "replied", "restocked", "confirmed"].includes(
-      status
-    )
+    [
+      "paid",
+      "published",
+      "delivered",
+      "completed",
+      "approved",
+      "accepted",
+      "ownership_transferred",
+      "refunded",
+      "replied",
+      "restocked",
+      "confirmed",
+    ].includes(status)
   ) {
     return "ok";
   }
   if (
-    ["failed", "cancelled", "rejected", "escalated", "returned", "hidden"].includes(status)
+    ["failed", "cancelled", "exception", "rejected", "escalated", "returned", "hidden"].includes(
+      status
+    )
   ) {
     return "danger";
   }
-  if (["scheduled", "publishing", "shipped", "processing", "quoted", "inspected"].includes(status)) {
+  if (
+    [
+      "scheduled",
+      "publishing",
+      "preparing",
+      "shipped",
+      "processing",
+      "offer_sent",
+      "item_received",
+      "quoted",
+      "inspected",
+    ].includes(status)
+  ) {
     return "accent";
   }
   return "warn";

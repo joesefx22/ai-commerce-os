@@ -83,6 +83,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         { status: 503 }
       );
     }
+    const isDomainErr = error.code === "22023" || error.code === "23514" || error.code === "P0002";
+    if (!isDomainErr) {
+      console.error("ops_adjust_stock_atomic failed:", error.code, error.message);
+      return NextResponse.json(
+        { ok: false, error: "تعذّر تعديل المخزون بسبب خطأ داخلي في قاعدة البيانات." },
+        { status: 500 }
+      );
+    }
     return NextResponse.json(
       { ok: false, error: `تعذّر تعديل المخزون: ${error.message}` },
       { status: 400 }

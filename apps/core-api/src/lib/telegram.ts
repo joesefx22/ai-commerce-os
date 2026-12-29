@@ -273,7 +273,7 @@ export async function downloadTelegramFileWithMeta(
   }
 
   const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(25000),
   });
   if (!fileRes.ok) {
     throw new Error(`Failed downloading Telegram file (HTTP ${fileRes.status})`);

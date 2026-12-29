@@ -40,10 +40,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const res = NextResponse.json({
-    ok: true,
-    expiresAt: session.expiresAt,
-  });
+  const res = NextResponse.json(
+    {
+      ok: true,
+      expiresAt: session.expiresAt,
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
   res.cookies.set(DASHBOARD_COOKIE_NAME, session.token, getDashboardCookieOptions(false));
   return res;
 }

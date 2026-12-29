@@ -4,6 +4,7 @@ import { runCustomerServiceAgent } from "@/lib/ai/cs-agent";
 import { DEFAULT_CLIENT_ID } from "@/lib/brands/registry";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
 import { sendMetaReply, verifyMetaSignature, type ChannelType } from "@/lib/meta";
+import { safeSecretEqual } from "@/lib/security/auth";
 import { handleIncomingMetaComment } from "@/lib/social/meta-publisher";
 import { approvalKeyboard, getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
@@ -294,9 +295,9 @@ export async function GET(req: NextRequest) {
   const mode = req.nextUrl.searchParams.get("hub.mode");
   const token = req.nextUrl.searchParams.get("hub.verify_token");
   const challenge = req.nextUrl.searchParams.get("hub.challenge");
-  const expected = process.env.META_VERIFY_TOKEN || process.env.MONITORING_WEBHOOK_SECRET;
+  const expected = (process.env.META_VERIFY_TOKEN || process.env.MONITORING_WEBHOOK_SECRET || "").trim();
 
-  if (mode === "subscribe" && token && expected && token === expected) {
+  if (mode === "subscribe" && token && expected && safeSecretEqual(expected, token.trim())) {
     return new NextResponse(challenge || "OK", { status: 200 });
   }
   return NextResponse.json({ error: "Verification failed" }, { status: 403 });

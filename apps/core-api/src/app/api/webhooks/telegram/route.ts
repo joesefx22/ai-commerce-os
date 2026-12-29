@@ -577,6 +577,14 @@ async function handleTelegramTextCommand(chatId: string, userText: string): Prom
   }
 
   if (cmd === "/stock") {
+    const activeBrand = await getActiveBrand(chatId);
+    if (activeBrand.inventorySource !== "supabase_ops") {
+      await sendTelegramMessage(
+        chatId,
+        `ℹ️ البراند النشط حالياً هو ${activeBrand.emoji} ${activeBrand.brandName} (معزول بمصدر brand_profile بدون مخزون رقمي مربوط في Supabase).\nلعرض مخزون Ace Gear Store بدّل أولاً عبر: /brand ace-gear`
+      );
+      return;
+    }
     const db = getSupabaseAdmin();
     if (!db) {
       await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
@@ -601,6 +609,14 @@ async function handleTelegramTextCommand(chatId: string, userText: string): Prom
   }
 
   if (cmd === "/orders") {
+    const activeBrand = await getActiveBrand(chatId);
+    if (activeBrand.inventorySource !== "supabase_ops") {
+      await sendTelegramMessage(
+        chatId,
+        `ℹ️ البراند النشط حالياً هو ${activeBrand.emoji} ${activeBrand.brandName} (معزول بمصدر brand_profile بدون طلبات مربوطة في Supabase).\nلعرض طلبات Ace Gear Store بدّل أولاً عبر: /brand ace-gear`
+      );
+      return;
+    }
     const db = getSupabaseAdmin();
     if (!db) {
       await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
@@ -625,6 +641,14 @@ async function handleTelegramTextCommand(chatId: string, userText: string): Prom
   }
 
   if (cmd === "/report") {
+    const activeBrand = await getActiveBrand(chatId);
+    if (activeBrand.inventorySource !== "supabase_ops") {
+      await sendTelegramMessage(
+        chatId,
+        `ℹ️ البراند النشط حالياً هو ${activeBrand.emoji} ${activeBrand.brandName} (معزول بمصدر brand_profile بدون بيانات مالية أو مخزون في Supabase).\nلعرض التقرير المالي لـ Ace Gear Store بدّل أولاً عبر: /brand ace-gear`
+      );
+      return;
+    }
     const db = getSupabaseAdmin();
     if (!db) {
       await sendTelegramMessage(chatId, "❌ Supabase غير متصل.");
@@ -746,9 +770,11 @@ async function handleTelegramTextCommand(chatId: string, userText: string): Prom
   await sendChatAction(chatId, "typing");
   try {
     const activeBrand = await getActiveBrand(chatId);
+    const opsCmds =
+      activeBrand.inventorySource === "supabase_ops" ? "، /stock، /orders، /report" : "";
     const ai = await routeAI(
       "chat_complex",
-      `أنت المايسترو التنفيذي لنظام AI Commerce OS. البراند النشط حالياً هو ${activeBrand.brandName} (${activeBrand.brandNameAr} — ${activeBrand.domain}). ممنوع تأليف أي أرقام مبيعات أو مخزون. وجّه المستخدم للأوامر (/brand، /ideas، /carousel، /card، /campaign، /spy، /social_queue، /usage، /stock، /orders، /report). رد بلهجة مصرية مهذبة ومختصرة بدون رموز ماركداون.`,
+      `أنت المايسترو التنفيذي لنظام AI Commerce OS. البراند النشط حالياً هو ${activeBrand.brandName} (${activeBrand.brandNameAr} — ${activeBrand.domain}). ممنوع تأليف أي أرقام مبيعات أو مخزون أو خلط بيانات براند ببراند آخر. وجّه المستخدم للأوامر (/brand، /ideas، /carousel، /card، /campaign، /spy، /social_queue، /usage${opsCmds}). رد بلهجة مصرية مهذبة ومختصرة بدون رموز ماركداون.`,
       userText
     );
     await sendTelegramMessage(chatId, `🤖 (${ai.provider}):\n\n${ai.text}`);

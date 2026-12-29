@@ -35,7 +35,8 @@ export async function GET(req: NextRequest) {
     .limit(5);
 
   if (dueErr) {
-    return NextResponse.json({ error: `Supabase query failed: ${dueErr.message}` }, { status: 500 });
+    console.error("publish-social due query failed:", dueErr.message);
+    return NextResponse.json({ error: "Database query failed" }, { status: 500 });
   }
 
   const results: Array<{ id: string; clientId?: string; status: string; note?: string }> = [];

@@ -34,8 +34,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
+    console.error("POST /api/evals/cs failed:", err);
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      { ok: false, error: "CS evaluation failed" },
       { status: 500 }
     );
   }

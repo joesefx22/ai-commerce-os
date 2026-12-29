@@ -14,6 +14,8 @@ export const maxDuration = 60;
 
 type SocialAction = "schedule" | "publish" | "cancel";
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -23,8 +25,8 @@ export async function POST(
 
   const { id } = await context.params;
   const postId = String(id || "").trim();
-  if (!postId) {
-    return NextResponse.json({ ok: false, error: "معرّف المنشور مطلوب." }, { status: 400 });
+  if (!postId || !UUID_REGEX.test(postId)) {
+    return NextResponse.json({ ok: false, error: "معرّف المنشور غير صالح." }, { status: 400 });
   }
 
   let body: { action?: unknown };
@@ -54,8 +56,9 @@ export async function POST(
     .maybeSingle();
 
   if (fetchErr) {
+    console.error(`Dashboard social fetch failed (${postId}):`, fetchErr.message);
     return NextResponse.json(
-      { ok: false, error: `تعذّر قراءة المنشور: ${fetchErr.message}` },
+      { ok: false, error: "تعذّر قراءة بيانات المنشور حالياً." },
       { status: 500 }
     );
   }
@@ -66,9 +69,9 @@ export async function POST(
   }
 
   if (action === "schedule") {
-    if (post.status === "published" || post.status === "cancelled") {
+    if (post.status === "published" || post.status === "cancelled" || post.status === "publishing") {
       return NextResponse.json(
-        { ok: false, error: "لا يمكن جدولة منشور منشور بالفعل أو ملغي." },
+        { ok: false, error: "لا يمكن جدولة منشور منشور بالفعل أو قيد النشر أو ملغي." },
         { status: 409 }
       );
     }
@@ -84,8 +87,9 @@ export async function POST(
       .eq("id", postId);
 
     if (schedErr) {
+      console.error(`Dashboard social schedule failed (${postId}):`, schedErr.message);
       return NextResponse.json(
-        { ok: false, error: `فشل جدولة المنشور: ${schedErr.message}` },
+        { ok: false, error: "فشل جدولة المنشور حالياً." },
         { status: 500 }
       );
     }
@@ -100,6 +104,22 @@ export async function POST(
   }
 
   if (action === "cancel") {
+    if (post.status === "published" || post.status === "publishing") {
+      return NextResponse.json(
+        { ok: false, error: "لا يمكن إلغاء منشور تم نشره بالفعل أو قيد النشر." },
+        { status: 409 }
+      );
+    }
+    if (post.status === "cancelled") {
+      return NextResponse.json({
+        ok: true,
+        action: "cancel",
+        status: "cancelled",
+        cleanedCloudinary: true,
+        message: "المنشور ملغي بالفعل.",
+      });
+    }
+
     const cleaned = await cleanupPostCloudinaryMedia(post.media_items || []);
     const { error: cancelErr } = await db
       .from("social_posts")
@@ -111,8 +131,9 @@ export async function POST(
       .eq("id", postId);
 
     if (cancelErr) {
+      console.error(`Dashboard social cancel failed (${postId}):`, cancelErr.message);
       return NextResponse.json(
-        { ok: false, error: `فشل إلغاء المنشور: ${cancelErr.message}` },
+        { ok: false, error: "فشل إلغاء المنشور حالياً." },
         { status: 500 }
       );
     }
@@ -145,8 +166,9 @@ export async function POST(
   const previousStatus = post.status;
   const { post: claimed, error: claimErr } = await claimPostForPublishing(postId, [previousStatus]);
   if (claimErr) {
+    console.error(`Dashboard social publish lock failed (${postId}):`, claimErr);
     return NextResponse.json(
-      { ok: false, error: `تعذّر قفل المنشور للنشر: ${claimErr}` },
+      { ok: false, error: "تعذّر قفل المنشور للنشر حالياً." },
       { status: 500 }
     );
   }
@@ -208,13 +230,17 @@ export async function POST(
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Dashboard publishSocialPost failed (${postId}):`, msg);
     const { error: failErr } = await db
       .from("social_posts")
-      .update({ status: "failed", error_log: msg, updated_at: new Date().toISOString() })
+      .update({ status: "failed", error_log: msg.slice(0, 500), updated_at: new Date().toISOString() })
       .eq("id", postId);
     if (failErr) {
       console.error("Dashboard failed status update failed:", failErr.message);
     }
-    return NextResponse.json({ ok: false, error: `فشل النشر: ${msg}` }, { status: 500 });
+    return NextResponse.json(
+      { ok: false, error: "فشل النشر على المنصات — تم تسجيل السبب في سجل المنشور." },
+      { status: 500 }
+    );
   }
 }
