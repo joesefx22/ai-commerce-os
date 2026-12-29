@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
+import { getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
-  const expectedSecret = process.env.MONITORING_WEBHOOK_SECRET;
-  const incomingSecret = req.headers.get("x-monitoring-secret");
-
-  if (expectedSecret && incomingSecret !== expectedSecret) {
+  if (!isAuthorizedMonitoringRequest(req)) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
@@ -19,7 +18,7 @@ export async function POST(req: NextRequest) {
   }
 
   const text = String(body.text || "").trim();
-  const adminChatId = process.env.ADMIN_CHAT_ID;
+  const adminChatId = getAdminChatId();
   if (text && adminChatId) {
     await sendTelegramMessage(adminChatId, text);
   }

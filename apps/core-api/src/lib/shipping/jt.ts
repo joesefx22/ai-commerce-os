@@ -75,6 +75,7 @@ export async function createJtShipment(info: ShippingOrderInfo): Promise<Shipmen
         timestamp: String(Date.now()),
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(15000),
     });
   } else {
     // REST API mode (لو بتستخدم Integration Key مباشر)
@@ -86,6 +87,7 @@ export async function createJtShipment(info: ShippingOrderInfo): Promise<Shipmen
         "x-api-key": apiKey,
       },
       body: JSON.stringify(orderPayload),
+      signal: AbortSignal.timeout(15000),
     });
   }
 
@@ -107,8 +109,9 @@ export async function createJtShipment(info: ShippingOrderInfo): Promise<Shipmen
   const providerRef = String(data?.data?.txlogisticId || orderPayload.txlogisticId);
 
   const db = getSupabaseAdmin();
+  let dbWarn = "";
   if (db) {
-    await db.from("shipments").insert({
+    const { error } = await db.from("shipments").insert({
       order_id: info.orderId,
       provider: "jt",
       tracking_number: trackingNumber,
@@ -117,11 +120,15 @@ export async function createJtShipment(info: ShippingOrderInfo): Promise<Shipmen
       cod_expected_minor: Math.round(cod * 100),
       cod_settled_minor: 0,
     });
+    if (error) {
+      console.error("Failed inserting J&T shipment:", error.message);
+      dbWarn = ` (تنبيه: تعذر حفظ الشحنة في قاعدة البيانات: ${error.message})`;
+    }
   }
 
   return {
     provider: "jt",
     trackingNumber,
-    note: `تم إصدار بوليصة J&T Express أوتوماتيك برقم تتبع: ${trackingNumber} (تحصيل: ${cod} ج.م).`,
+    note: `تم إصدار بوليصة J&T Express أوتوماتيك برقم تتبع: ${trackingNumber} (تحصيل: ${cod} ج.م).${dbWarn}`,
   };
 }

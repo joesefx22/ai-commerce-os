@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/db/supabase";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
+import { getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function mapToShipmentStatus(rawState: string): string | null {
   const s = rawState.toLowerCase();
@@ -16,13 +18,12 @@ function mapToShipmentStatus(rawState: string): string | null {
 }
 
 export async function POST(req: NextRequest) {
-  const expectedSecret = process.env.SHIPPING_WEBHOOK_SECRET || process.env.MONITORING_WEBHOOK_SECRET;
-  const headerSecret =
-    req.headers.get("x-shipping-secret") ||
-    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
-    req.nextUrl.searchParams.get("secret");
-
-  if (expectedSecret && headerSecret !== expectedSecret) {
+  if (
+    !isAuthorizedMonitoringRequest(req, {
+      allowQuerySecret: true,
+      extraEnvKeys: ["SHIPPING_WEBHOOK_SECRET"],
+    })
+  ) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
@@ -73,10 +74,13 @@ export async function POST(req: NextRequest) {
   }
 
   if (mappedStatus && mappedStatus !== shipment.status) {
-    await db
+    const { error: shipUpdateErr } = await db
       .from("shipments")
       .update({ status: mappedStatus, updated_at: new Date().toISOString() })
       .eq("id", shipment.id);
+    if (shipUpdateErr) {
+      console.error("Shipping webhook failed updating shipment:", shipUpdateErr.message);
+    }
 
     const orderFulfillment =
       mappedStatus === "delivered"
@@ -88,13 +92,16 @@ export async function POST(req: NextRequest) {
             : null;
 
     if (orderFulfillment) {
-      await db
+      const { error: orderUpdateErr } = await db
         .from("orders")
         .update({ fulfillment_status: orderFulfillment, updated_at: new Date().toISOString() })
         .eq("id", shipment.order_id);
+      if (orderUpdateErr) {
+        console.error("Shipping webhook failed updating order:", orderUpdateErr.message);
+      }
     }
 
-    const adminChatId = process.env.ADMIN_CHAT_ID;
+    const adminChatId = getAdminChatId();
     if (adminChatId) {
       const icon = mappedStatus === "delivered" ? "✅" : mappedStatus === "returned" ? "↩️" : "🚚";
       await sendTelegramMessage(

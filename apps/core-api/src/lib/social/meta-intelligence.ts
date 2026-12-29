@@ -1,4 +1,9 @@
+import { routeFastText } from "../ai/router";
+import { composeSkillPrompt, resolveBrandContext } from "../ai/skills/router";
+import type { BrandPromptContext } from "../ai/skills/types";
+import { getBrandConfig } from "../brands/registry";
 import { getSupabaseAdmin } from "../db/supabase";
+import { getCairoHour } from "../time";
 import { getMetaCredentials } from "./meta-publisher";
 
 const GRAPH_VERSION = "v21.0";
@@ -13,7 +18,7 @@ export async function checkMetaConnectionReport(): Promise<string> {
       "⏳ تطبيق Meta غير مربوط بعد.",
       "",
       "المفاتيح المطلوبة في Vercel:",
-      `• META_PAGE_ACCESS_TOKEN: ❌ ناقص`,
+      "• META_PAGE_ACCESS_TOKEN: ❌ ناقص",
       `• META_PAGE_ID: ${pageId ? "✅ موجود" : "❌ ناقص"}`,
       `• META_IG_ACCOUNT_ID: ${igAccountId ? "✅ موجود" : "❌ ناقص"}`,
       `• META_APP_ID: ${appId ? "✅ موجود" : "⚪ اختياري"}`,
@@ -68,7 +73,9 @@ export async function checkMetaConnectionReport(): Promise<string> {
         error?: { message?: string };
       };
       if (igRes.ok && ig.username) {
-        lines.push(`✅ IG Business API: @${ig.username} | بوستات: ${ig.media_count ?? 0} | متابعين: ${ig.followers_count ?? 0}`);
+        lines.push(
+          `✅ IG Business API: @${ig.username} | بوستات: ${ig.media_count ?? 0} | متابعين: ${ig.followers_count ?? 0}`
+        );
       } else {
         lines.push(`🔴 IG Business API: ${ig.error?.message || `HTTP ${igRes.status}`}`);
       }
@@ -87,17 +94,18 @@ export async function checkMetaConnectionReport(): Promise<string> {
   return lines.join("\n");
 }
 
-export async function fetchMetaInsightsReport(clientId = "ace-gear"): Promise<string> {
+export async function fetchMetaInsightsReport(clientId?: string): Promise<string> {
+  const brand = getBrandConfig(clientId);
   const { pageId, igAccountId, pageAccessToken } = getMetaCredentials();
   const db = getSupabaseAdmin();
 
   if (!pageAccessToken || (!pageId && !igAccountId)) {
-    return "⏳ ربط Meta Insights غير مفعّل بعد — أضف مفاتيح Meta الأول وجرّب /meta_check.";
+    return `⏳ ربط Meta Insights لبراند ${brand.brandName} غير مفعّل بعد — أضف مفاتيح Meta الأول وجرّب /meta_check.`;
   }
 
-  const lines: string[] = ["📊 تقرير أداء السوشيال ميديا (Meta Insights)", ""];
+  const lines: string[] = [`📊 تقرير أداء السوشيال ميديا — ${brand.brandName} (Meta Insights)`, ""];
 
-  // 1) إحصائيات إنستجرام (آخر 10 بوستات + الوصول والتفاعل)
+  // 1) إحصائيات إنستجرام (آخر 8 بوستات + الوصول والتفاعل)
   if (igAccountId) {
     try {
       const mediaRes = await fetch(
@@ -164,10 +172,13 @@ export async function fetchMetaInsightsReport(clientId = "ace-gear"): Promise<st
           }
 
           if (item.timestamp) {
-            const hr = (new Date(item.timestamp).getUTCHours() + 2) % 24; // توقيت القاهرة
-            if (!hourBuckets[hr]) hourBuckets[hr] = { count: 0, score: 0 };
-            hourBuckets[hr].count += 1;
-            hourBuckets[hr].score += score;
+            const ts = new Date(item.timestamp);
+            if (!Number.isNaN(ts.getTime())) {
+              const hr = getCairoHour(ts);
+              if (!hourBuckets[hr]) hourBuckets[hr] = { count: 0, score: 0 };
+              hourBuckets[hr].count += 1;
+              hourBuckets[hr].score += score;
+            }
           }
         }
 
@@ -182,14 +193,17 @@ export async function fetchMetaInsightsReport(clientId = "ace-gear"): Promise<st
         if (bestHourEntry) lines.push(`• ⏰ أفضل ساعة نشر من بياناتك: ${bestHourEntry[0]}:00 بتوقيت القاهرة`);
 
         if (db) {
-          await db.from("social_insights").insert({
-            client_id: clientId,
+          const { error: igInsErr } = await db.from("social_insights").insert({
+            client_id: brand.id,
             platform: "instagram",
             reach: totalReach,
             likes: totalLikes,
             comments_count: totalComments,
             saves: totalSaves,
           });
+          if (igInsErr) {
+            console.error("Failed inserting Instagram social_insights:", igInsErr.message);
+          }
         }
       } else {
         lines.push(`📸 Instagram: ${mediaData.error?.message || "لا توجد بوستات منشورة بعد."}`);
@@ -223,12 +237,15 @@ export async function fetchMetaInsightsReport(clientId = "ace-gear"): Promise<st
           `• التفاعل (Engagements): ${(vals.page_post_engagements || 0).toLocaleString("en-US")}`
         );
         if (db) {
-          await db.from("social_insights").insert({
-            client_id: clientId,
+          const { error: fbInsErr } = await db.from("social_insights").insert({
+            client_id: brand.id,
             platform: "facebook",
             reach: vals.page_impressions_unique || 0,
             likes: vals.page_post_engagements || 0,
           });
+          if (fbInsErr) {
+            console.error("Failed inserting Facebook social_insights:", fbInsErr.message);
+          }
         }
       } else if (fbData.error?.message) {
         lines.push("", `📘 Facebook Insights: ${fbData.error.message}`);
@@ -243,7 +260,7 @@ export async function fetchMetaInsightsReport(clientId = "ace-gear"): Promise<st
     const { data: comments } = await db
       .from("social_comments")
       .select("intent, comment_text")
-      .eq("client_id", clientId)
+      .eq("client_id", brand.id)
       .order("created_at", { ascending: false })
       .limit(40);
     if (comments && comments.length > 0) {
@@ -260,70 +277,44 @@ export async function fetchMetaInsightsReport(clientId = "ace-gear"): Promise<st
   return lines.join("\n");
 }
 
-async function analyzeAdsWithFastAI(keyword: string, adsSummary: string): Promise<string | null> {
-  const prompt = `حلّل إعلانات المنافسين النشطة في مصر لكلمة "${keyword}" لمتجر Ace Gear Store (بادل وتنس).
-استخرج باختصار شديد بالعامية المصرية بدون رموز ماركداون:
-1) أقوى 3 زوايا بيع (Hooks) المنافسين مركزين عليها.
-2) الثغرة اللي نقدر نكسبهم فيها (الأصالة والفحص الفني + الشحن).
-3) فكرة ريل أو بوست نعمله الأسبوع ده يكسر السوق.
+async function analyzeAdsWithFastAI(
+  keyword: string,
+  adsSummary: string,
+  brand?: Partial<BrandPromptContext>
+): Promise<string | null> {
+  const brandCtx = resolveBrandContext(brand);
+  const composed = composeSkillPrompt("ads_spy", brandCtx);
 
-بيانات الإعلانات:
+  const userPrompt = `حلّل إعلانات المنافسين النشطة في مصر لكلمة "${keyword}" لصالح براند ${brandCtx.brandName} (${brandCtx.brandNameAr} — ${brandCtx.domain}).
+استخرج باختصار شديد بدون أي رموز ماركداون (** أو #):
+1) الموثّق من الإعلانات (Observed): أقوى 3 زوايا بيع (Hooks) وعروض ظاهرة فعلاً في الإعلانات الأطول عمراً (+14 يوم).
+2) الثغرة التنافسية (Inferred Gap): نقطة الضعف اللي نقدر نكسبهم فيها بدليلنا الحقيقي (${brandCtx.trustProof} | ${brandCtx.shippingRule}).
+3) رد الفعل الفوري (Counter-Move): فكرة إعلان/ريل مضادة + 3 هوكات مصرية وفرضية اختبار (CTR أو تكلفة الرسالة) جاهزة الأسبوع ده.
+
+بيانات الإعلانات الخام (للتحليل فقط):
 ${adsSummary.slice(0, 3500)}`;
 
-  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (geminiKey) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }] }),
-          signal: AbortSignal.timeout(14000),
-        }
-      );
-      if (res.ok) {
-        const d = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-        const txt = d.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
-        if (txt) return txt;
-      }
-    } catch {
-      // fallback to groq
-    }
-  }
-
-  const groqKey = (process.env.GROQ_API_KEY || "").trim();
-  if (groqKey) {
-    try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${groqKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
-          messages: [{ role: "user", content: prompt }],
-        }),
-        signal: AbortSignal.timeout(12000),
-      });
-      if (res.ok) {
-        const d = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        const txt = d.choices?.[0]?.message?.content?.trim();
-        if (txt) return txt;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return null;
+  const ai = await routeFastText(composed.systemPrompt, userPrompt, {
+    role: "ads_spy",
+    temperature: 0.6,
+    minLength: 20,
+  });
+  return ai ? ai.text : null;
 }
 
-export async function searchMetaAdLibraryReport(keyword: string): Promise<string> {
+export async function searchMetaAdLibraryReport(
+  keyword: string,
+  clientId?: string,
+  brand?: Partial<BrandPromptContext>
+): Promise<string> {
+  const brandConfig = getBrandConfig(clientId || brand?.clientId);
   const { adLibraryToken } = getMetaCredentials();
-  const cleanKw = keyword.trim() || "بادل";
+  const cleanKw = keyword.trim() || brandConfig.defaultAdsSpyKeyword;
   const webLink = `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=EG&q=${encodeURIComponent(cleanKw)}`;
 
   if (!adLibraryToken) {
     return [
-      `🕵️ رادار إعلانات السوق في مصر ("${cleanKw}")`,
+      `🕵️ رادار إعلانات السوق في مصر — ${brandConfig.brandName} ("${cleanKw}")`,
       "⏳ مفاتيح Meta مش مضافة بعد لجلب الإعلانات عبر API.",
       `🔗 تقدر تفتح إعلانات المنافسين النشطة دلوقتي من هنا:\n${webLink}`,
     ].join("\n\n");
@@ -364,7 +355,7 @@ export async function searchMetaAdLibraryReport(keyword: string): Promise<string
 
     const ads = data.data || [];
     if (ads.length === 0) {
-      return `🕵️ لم يتم العثور على إعلانات نشطة في مصر للكلمة "${cleanKw}". جرّب كلمة تانية زي "padel" أو "مضرب بادل".\n🔗 ${webLink}`;
+      return `🕵️ لم يتم العثور على إعلانات نشطة في مصر للكلمة "${cleanKw}". جرّب كلمة تانية زي ${brandConfig.examples.adsSpySuggestions}.\n🔗 ${webLink}`;
     }
 
     const nowMs = Date.now();
@@ -384,10 +375,13 @@ export async function searchMetaAdLibraryReport(keyword: string): Promise<string
       .map((a, i) => `${i + 1}) ${a.page} (شغال من ${a.daysActive} يوم): ${a.body.slice(0, 220)}`)
       .join("\n");
 
-    const aiInsight = await analyzeAdsWithFastAI(cleanKw, summaryForAi);
+    const aiInsight = await analyzeAdsWithFastAI(cleanKw, summaryForAi, {
+      clientId: brandConfig.id,
+      ...brand,
+    });
 
     const out: string[] = [
-      `🕵️ رادار إعلانات مصر — "${cleanKw}"`,
+      `🕵️ رادار إعلانات مصر (${brandConfig.brandName}) — "${cleanKw}"`,
       `• إجمالي الإعلانات المرصودة: ${ads.length} | إعلانات رابحة (+14 يوم): ${winners.length}`,
       "",
       "🔥 أطول الإعلانات استمراراً (مؤشر ربحية):",
@@ -430,6 +424,6 @@ export function buildAdBudgetPlan(priceEgp: number, costEgp: number, shippingEgp
     "🎯 خطة التنفيذ الموصى بها في مصر:",
     `• ميزانية اختبار الهوك (3 أيام): ${dailyTestBudget.toLocaleString("en-US")} ج.م / يوم (مقسمة على 2-3 مقدمات مختلفة)`,
     `• قاعدة الوقف (Kill Rule): لو إعلان صرف ${killRuleSpend.toLocaleString("en-US")} ج.م ومجابش بيعة أو 6+ رسايل جادة -> اقفله فوراً وبدّل أول 3 ثواني`,
-    "• أفضل توقيت تشغيل في مصر: 7:00 مساءً إلى 12:30 منتصف الليل (الخميس والجمعة أعلى ذروة للرياضة).",
+    "• أفضل توقيت تشغيل في مصر: 7:00 مساءً إلى 12:30 منتصف الليل (الخميس والجمعة أعلى ذروة تسوّق في مصر).",
   ].join("\n");
 }

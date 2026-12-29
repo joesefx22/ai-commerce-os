@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { routeAI } from "@/lib/ai/router";
-import { approvalKeyboard, sendTelegramMessage } from "@/lib/telegram";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
+import { approvalKeyboard, getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
-  const expectedSecret = process.env.MONITORING_WEBHOOK_SECRET;
-  const headerSecret = req.headers.get("x-monitoring-secret");
-  const querySecret = req.nextUrl.searchParams.get("secret");
-
-  if (expectedSecret && headerSecret !== expectedSecret && querySecret !== expectedSecret) {
+  if (!isAuthorizedMonitoringRequest(req, { allowQuerySecret: true })) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const diagnosis = await routeAI("tier3", systemPrompt, trimmedPayload);
-    const adminChatId = process.env.ADMIN_CHAT_ID;
+    const adminChatId = getAdminChatId();
     const taskId = `inc_${Date.now()}`;
 
     if (adminChatId) {

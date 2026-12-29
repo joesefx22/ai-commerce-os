@@ -1,7 +1,13 @@
 import { getSupabaseAdmin } from "@/lib/db/supabase";
 import type { ChannelType } from "@/lib/meta";
 import { CS_GEMINI_TOOLS, CS_OPENAI_TOOLS, executeCsTool } from "./cs-tools";
-import { callOpenAICompat, getModelConfig, getProviderKey, type ProviderId } from "./providers";
+import {
+  callOpenAICompat,
+  getModelConfig,
+  getProviderKey,
+  stripThinkingTags,
+  type ProviderId,
+} from "./providers";
 import { routeAI } from "./router";
 import { buildSystemPromptForIntent, SKILL_SUMMARIZATION_MEMORY, type CustomerIntent } from "./skills";
 import { logAiUsage } from "./usage";
@@ -23,6 +29,9 @@ interface ClassificationResult {
   intent: CustomerIntent;
   frustrated: boolean;
 }
+
+const MAX_CS_CHAIN_MS = 45000;
+const MIN_CS_STEP_MS = 3500;
 
 function quickHeuristicClassify(text: string): ClassificationResult {
   const t = text.toLowerCase();
@@ -55,7 +64,7 @@ async function classifyIntent(message: string): Promise<ClassificationResult> {
 catalog | sales_haggle | order | tracking | complaint | general
 وإذا كان العميل متعصب أو غاضب أضف كلمة :angry بعد التصنيف.`,
       message,
-      { timeoutMs: 8000 }
+      { timeoutMs: 6000, maxTotalMs: 12000 }
     );
     const raw = res.text.trim().toLowerCase();
     const frustrated = raw.includes("angry");
@@ -81,7 +90,8 @@ async function runOpenAIToolLoop(params: {
   customerName?: string;
   evalMode?: boolean;
   intent: CustomerIntent;
-  timeoutMs?: number;
+  timeoutMs: number;
+  deadlineMs: number;
 }): Promise<AgentResult> {
   const messages: Array<Record<string, unknown>> = [
     { role: "system", content: params.systemPrompt },
@@ -94,6 +104,11 @@ async function runOpenAIToolLoop(params: {
   let forcedSearchDone = false;
 
   for (let round = 0; round < 3; round++) {
+    const remainingMs = params.deadlineMs - Date.now();
+    if (remainingMs < MIN_CS_STEP_MS) {
+      throw new Error(`Deadline exhausted before round ${round + 1} (${params.provider}:${params.model})`);
+    }
+
     const res = await callOpenAICompat({
       provider: params.provider,
       model: params.model,
@@ -101,7 +116,7 @@ async function runOpenAIToolLoop(params: {
       messages,
       tools: CS_OPENAI_TOOLS as unknown as Array<Record<string, unknown>>,
       temperature: 0.3,
-      timeoutMs: params.timeoutMs ?? 28000,
+      timeoutMs: Math.min(params.timeoutMs, remainingMs),
     });
 
     if (res.toolCalls.length === 0) {
@@ -178,7 +193,8 @@ async function runGeminiToolLoop(params: {
   customerName?: string;
   evalMode?: boolean;
   intent: CustomerIntent;
-  timeoutMs?: number;
+  timeoutMs: number;
+  deadlineMs: number;
 }): Promise<AgentResult> {
   const apiKey = getProviderKey("gemini");
   if (!apiKey) throw new Error("Missing GEMINI_API_KEY");
@@ -198,21 +214,40 @@ async function runGeminiToolLoop(params: {
   let forcedSearchDone = false;
 
   for (let round = 0; round < 3; round++) {
+    const remainingMs = params.deadlineMs - Date.now();
+    if (remainingMs < MIN_CS_STEP_MS) {
+      throw new Error(`Deadline exhausted before Gemini round ${round + 1} (${params.model})`);
+    }
+
     const started = Date.now();
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: params.systemPrompt }] },
-        contents,
-        tools: CS_GEMINI_TOOLS,
-        generationConfig: { temperature: 0.3 },
-      }),
-      signal: AbortSignal.timeout(params.timeoutMs ?? 22000),
-    });
+    let usageLogged = false;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: params.systemPrompt }] },
+          contents,
+          tools: CS_GEMINI_TOOLS,
+          generationConfig: { temperature: 0.3 },
+        }),
+        signal: AbortSignal.timeout(Math.min(params.timeoutMs, remainingMs)),
+      });
+    } catch (err) {
+      await logAiUsage({
+        provider: "gemini",
+        model: params.model,
+        role: "cs_agent",
+        latencyMs: Date.now() - started,
+        ok: false,
+      });
+      throw err;
+    }
 
     if (!res.ok) {
-      void logAiUsage({
+      usageLogged = true;
+      await logAiUsage({
         provider: "gemini",
         model: params.model,
         role: "cs_agent",
@@ -224,16 +259,18 @@ async function runGeminiToolLoop(params: {
 
     const data = await res.json();
     const meta = data.usageMetadata || {};
-    void logAiUsage({
-      provider: "gemini",
-      model: params.model,
-      role: "cs_agent",
-      promptTokens: Number(meta.promptTokenCount || 0),
-      completionTokens: Number(meta.candidatesTokenCount || 0),
-      totalTokens: Number(meta.totalTokenCount || 0),
-      latencyMs: Date.now() - started,
-      ok: true,
-    });
+    if (!usageLogged) {
+      await logAiUsage({
+        provider: "gemini",
+        model: params.model,
+        role: "cs_agent",
+        promptTokens: Number(meta.promptTokenCount || 0),
+        completionTokens: Number(meta.candidatesTokenCount || 0),
+        totalTokens: Number(meta.totalTokenCount || 0),
+        latencyMs: Date.now() - started,
+        ok: true,
+      });
+    }
 
     const parts = (data.candidates?.[0]?.content?.parts || []) as Array<{
       text?: string;
@@ -267,7 +304,7 @@ async function runGeminiToolLoop(params: {
         continue;
       }
 
-      const text = parts.map((p) => p.text || "").join("\n").trim();
+      const text = stripThinkingTags(parts.map((p) => p.text || "").join("\n"));
       if (!text) throw new Error(`Empty reply from ${params.model}`);
       return {
         reply: text,
@@ -309,7 +346,12 @@ async function runGeminiToolLoop(params: {
   throw new Error(`Exceeded max Gemini tool rounds (${params.model})`);
 }
 
-async function updateCustomerMemory(senderId: string, history: HistoryRow[], latestUser: string, latestBot: string) {
+async function updateCustomerMemory(
+  senderId: string,
+  history: HistoryRow[],
+  latestUser: string,
+  latestBot: string
+): Promise<void> {
   const db = getSupabaseAdmin();
   if (!db) return;
   try {
@@ -319,17 +361,40 @@ async function updateCustomerMemory(senderId: string, history: HistoryRow[], lat
       `الموظف: ${latestBot}`,
     ].join("\n");
 
-    const summary = await routeAI("classify", SKILL_SUMMARIZATION_MEMORY, transcript, { timeoutMs: 8000 });
+    const summary = await routeAI("classify", SKILL_SUMMARIZATION_MEMORY, transcript, {
+      timeoutMs: 6000,
+      maxTotalMs: 10000,
+    });
     if (summary.text && summary.text.length >= 10) {
-      await db.from("ops_customer_memory").upsert({
+      const { error } = await db.from("ops_customer_memory").upsert({
         phone: senderId,
         memory_summary: summary.text.slice(0, 600),
         updated_at: new Date().toISOString(),
       });
+      if (error) {
+        console.error("updateCustomerMemory upsert failed:", error.message);
+      }
     }
   } catch {
-    // لا يعطّل الرد الأساسي
+    // لا يعطّل الرد الأساسي أبداً
   }
+}
+
+interface CsCandidate {
+  key: string;
+  provider: ProviderId;
+  run: (deadlineMs: number) => Promise<AgentResult>;
+}
+
+function dedupeCandidates(candidates: CsCandidate[]): CsCandidate[] {
+  const seen = new Set<string>();
+  const out: CsCandidate[] = [];
+  for (const c of candidates) {
+    if (seen.has(c.key)) continue;
+    seen.add(c.key);
+    out.push(c);
+  }
+  return out;
 }
 
 export async function runCustomerServiceAgent(params: {
@@ -363,19 +428,25 @@ export async function runCustomerServiceAgent(params: {
     history = ((msgRes.data || []) as HistoryRow[]).reverse();
     customerMemory = String(memRes.data?.memory_summary || "");
 
-    await db.from("ops_chat_sessions").upsert({
+    const { error: sessErr } = await db.from("ops_chat_sessions").upsert({
       channel: params.channel,
       sender_id: params.senderId,
       customer_name: params.customerName || "",
       updated_at: new Date().toISOString(),
     });
+    if (sessErr) {
+      console.error("runCustomerServiceAgent session upsert failed:", sessErr.message);
+    }
 
-    await db.from("ops_chat_messages").insert({
+    const { error: msgInsertErr } = await db.from("ops_chat_messages").insert({
       channel: params.channel,
       sender_id: params.senderId,
       role: "user",
       content: params.messageText.slice(0, 1500),
     });
+    if (msgInsertErr) {
+      console.error("runCustomerServiceAgent message insert failed:", msgInsertErr.message);
+    }
   }
 
   const cls = await classifyIntent(params.messageText);
@@ -399,31 +470,87 @@ export async function runCustomerServiceAgent(params: {
 
   const isComplex = cls.intent === "complaint" || cls.intent === "sales_haggle" || cls.frustrated;
 
-  // الصف الأول: الموديلات المثبت ثباتها وسرعتها وكفاءتها العالية، مع qwen4 كاحتياطي بمهلة مريحة
-  const candidates: Array<{ provider: ProviderId; run: () => Promise<AgentResult> }> = isComplex
+  // Deduplicated fallback chain bounded strictly to <= 45s cumulative timeout
+  const rawCandidates: CsCandidate[] = isComplex
     ? [
-        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 22000 }) },
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 25000 }) },
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 35000 }) },
-        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 18000 }) },
-        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 20000 }) },
+        {
+          key: `groq:${cfg.groqSmart}`,
+          provider: "groq",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 14000, deadlineMs }),
+        },
+        {
+          key: `nvidia:${cfg.nvidiaAgent}`,
+          provider: "nvidia",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 15000, deadlineMs }),
+        },
+        {
+          key: `nvidia:${cfg.nvidiaQwen}`,
+          provider: "nvidia",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 14000, deadlineMs }),
+        },
+        {
+          key: `groq:${cfg.groqPrimary}`,
+          provider: "groq",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 10000, deadlineMs }),
+        },
+        {
+          key: `gemini:${cfg.geminiFast}`,
+          provider: "gemini",
+          run: (deadlineMs) =>
+            runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 12000, deadlineMs }),
+        },
       ]
     : [
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 22000 }) },
-        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 18000 }) },
-        { provider: "groq", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 20000 }) },
-        { provider: "nvidia", run: () => runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 35000 }) },
-        { provider: "gemini", run: () => runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 20000 }) },
+        {
+          key: `nvidia:${cfg.nvidiaAgent}`,
+          provider: "nvidia",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaAgent, timeoutMs: 15000, deadlineMs }),
+        },
+        {
+          key: `groq:${cfg.groqPrimary}`,
+          provider: "groq",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqPrimary, timeoutMs: 12000, deadlineMs }),
+        },
+        {
+          key: `groq:${cfg.groqSmart}`,
+          provider: "groq",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "groq", model: cfg.groqSmart, timeoutMs: 12000, deadlineMs }),
+        },
+        {
+          key: `nvidia:${cfg.nvidiaQwen}`,
+          provider: "nvidia",
+          run: (deadlineMs) =>
+            runOpenAIToolLoop({ ...baseArgs, provider: "nvidia", model: cfg.nvidiaQwen, timeoutMs: 12000, deadlineMs }),
+        },
+        {
+          key: `gemini:${cfg.geminiFast}`,
+          provider: "gemini",
+          run: (deadlineMs) =>
+            runGeminiToolLoop({ ...baseArgs, model: cfg.geminiFast, timeoutMs: 12000, deadlineMs }),
+        },
       ];
 
-  const runnable = candidates.filter((c) => Boolean(getProviderKey(c.provider)));
+  const runnable = dedupeCandidates(rawCandidates).filter((c) => Boolean(getProviderKey(c.provider)));
+  const deadlineMs = Date.now() + MAX_CS_CHAIN_MS;
   const errors: string[] = [];
 
   for (const step of runnable) {
+    if (deadlineMs - Date.now() < MIN_CS_STEP_MS) {
+      errors.push(`${step.key}: skipped (45s chain budget reached)`);
+      break;
+    }
+
     try {
-      const result = await step.run();
+      const result = await step.run(deadlineMs);
       if (!params.evalMode && params.channel !== "sim") {
-        void updateCustomerMemory(params.senderId, history, params.messageText, result.reply);
+        await updateCustomerMemory(params.senderId, history, params.messageText, result.reply);
       }
       return result;
     } catch (err) {

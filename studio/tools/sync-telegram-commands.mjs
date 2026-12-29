@@ -19,8 +19,10 @@ import path from "node:path";
 export const BOT_COMMANDS = [
   // Infrastructure & AI monitoring
   { command: "start", description: "عرض كل أوامر غرفة العمليات" },
+  { command: "brand", description: "عرض وتبديل البراند النشط (Ace Gear / A&M Elixir)" },
   { command: "status", description: "السيرفرات ومساحة Supabase وCloudinary وGitHub" },
   { command: "models", description: "رادار مزودي وموديلات الـ AI لايف" },
+  { command: "skills", description: "خريطة المهارات الذكية وميزانية التوكنز" },
   { command: "usage", description: "استهلاك الموديلات اليومي" },
   { command: "test_models", description: "فحص سرعة استجابة الموديلات" },
   { command: "test_gemini", description: "فحص موديلات Gemini المتاحة" },

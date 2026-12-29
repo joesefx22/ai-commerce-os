@@ -4,7 +4,10 @@ export type ChannelType = "whatsapp" | "messenger" | "instagram" | "sim";
 
 export function verifyMetaSignature(rawBody: string, header: string | null): boolean {
   const appSecret = process.env.META_APP_SECRET?.trim();
-  if (!appSecret) return true; // يسمح بالاختبار لحين إضافة META_APP_SECRET
+  if (!appSecret) {
+    // Fail closed in production so unsigned requests cannot spoof Meta webhooks.
+    return process.env.NODE_ENV !== "production";
+  }
   if (!header) return false;
 
   const expected = "sha256=" + createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex");
@@ -44,6 +47,7 @@ export async function sendMetaReply(
         type: "text",
         text: { body: clean },
       }),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) {
@@ -66,6 +70,7 @@ export async function sendMetaReply(
       messaging_type: "RESPONSE",
       message: { text: clean },
     }),
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!res.ok) {

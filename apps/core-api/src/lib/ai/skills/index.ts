@@ -47,10 +47,35 @@ export function buildSystemPromptForIntent(params: {
   }
 
   if (params.customerMemory && params.customerMemory.trim()) {
-    sections.push(`=== ذاكرة العميل من محادثات سابقة (استفد منها بلطف بدون ما تذكر إن عندك ملف ذاكرة) ===\n${params.customerMemory.trim()}`);
+    sections.push(
+      `=== ذاكرة العميل من محادثات سابقة (استفد منها بلطف بدون ما تذكر إن عندك ملف ذاكرة) ===\n${params.customerMemory.trim()}`
+    );
   }
 
   return sections.join("\n\n");
 }
 
 export { SKILL_MARKETING_HOOKS, SKILL_SUMMARIZATION_MEMORY };
+export {
+  composeSkillPrompt,
+  getSkillById,
+  getSkillRouterSummary,
+  GROWTH_SKILL_IDS,
+  INTENT_SKILL_MAP,
+  listRegisteredSkills,
+  SKILL_REGISTRY,
+  type ComposedSkillPrompt,
+} from "./router";
+export {
+  ACE_GEAR_DEFAULT_CONTEXT,
+  AM_ELIXIR_DEFAULT_CONTEXT,
+  countWords,
+  getDefaultBrandContext,
+  resolveBrandContext,
+  type BrandPromptContext,
+  type CustomerServiceSkillId,
+  type DistilledSkillId,
+  type SkillDefinition,
+  type SkillId,
+  type SkillIntent,
+} from "./types";

@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runCustomerServiceAgent, type HistoryRow } from "@/lib/ai/cs-agent";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
-  const expectedSecret = process.env.MONITORING_WEBHOOK_SECRET;
-  const incomingSecret = req.headers.get("x-monitoring-secret");
-
-  if (expectedSecret && incomingSecret !== expectedSecret) {
+  if (!isAuthorizedMonitoringRequest(req)) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 

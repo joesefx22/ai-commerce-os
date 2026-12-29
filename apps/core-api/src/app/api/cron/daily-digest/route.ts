@@ -1,21 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildDailyDigestMessage } from "@/lib/reports/daily-digest";
-import { sendTelegramMessage } from "@/lib/telegram";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
+import { getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 async function handle(req: NextRequest) {
-  const expectedSecret = process.env.MONITORING_WEBHOOK_SECRET;
-  const headerSecret = req.headers.get("x-monitoring-secret");
-  const querySecret = req.nextUrl.searchParams.get("secret");
-
-  if (expectedSecret && headerSecret !== expectedSecret && querySecret !== expectedSecret) {
+  if (!isAuthorizedMonitoringRequest(req, { allowQuerySecret: true })) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const digest = await buildDailyDigestMessage();
-  const adminChatId = process.env.ADMIN_CHAT_ID;
+  const adminChatId = getAdminChatId();
   if (adminChatId) {
     await sendTelegramMessage(adminChatId, digest);
   }

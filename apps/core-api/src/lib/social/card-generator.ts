@@ -1,32 +1,10 @@
-import { getCloudinaryConfig, uploadToCloudinary } from "../media/cloudinary";
+import {
+  getBrandCloudinaryFont,
+  getBrandConfig,
+  type BrandConfig,
+} from "../brands/registry";
+import { deleteFromCloudinary, getCloudinaryConfig, uploadToCloudinary } from "../media/cloudinary";
 import { renderStudioTemplatePng, type CardTemplateRole } from "./template-renderer";
-
-export interface BrandCardTheme {
-  clientId: string;
-  brandName: string;
-  primaryHex: string;
-  bgHex: string;
-  textHex: string;
-}
-
-const BRAND_THEMES: Record<string, BrandCardTheme> = {
-  "ace-gear": {
-    clientId: "ace-gear",
-    brandName: "ACE GEAR STORE",
-    primaryHex: "00B8FF",
-    bgHex: "05080F",
-    textHex: "F8FAFC",
-  },
-  "am-elixir": {
-    clientId: "am-elixir",
-    brandName: "A&M ELIXIR",
-    primaryHex: "D4AF37",
-    bgHex: "090705",
-    textHex: "FAF6EE",
-  },
-};
-
-const ARABIC_FONT = (process.env.CLOUDINARY_ARABIC_FONT || "Cairo-Bold.ttf").trim();
 
 function sanitizeOverlay(text: string): string {
   const cleaned = text
@@ -39,14 +17,13 @@ function sanitizeOverlay(text: string): string {
 }
 
 async function ensureDesignerTemplatePublicId(input: {
-  theme: BrandCardTheme;
+  brand: BrandConfig;
   role: CardTemplateRole;
   slideIndex: number;
   totalSlides: number;
-  watermarkWord?: string;
 }): Promise<string> {
   const { cloudName } = getCloudinaryConfig();
-  const folder = `studio-system/${input.theme.clientId}`;
+  const folder = `studio-system/${input.brand.cloudinaryFolder}`;
   const publicIdName = `tpl-v2-${input.role}-${input.slideIndex}-of-${input.totalSlides}`;
   const fullPublicId = `${folder}/${publicIdName}`;
 
@@ -61,13 +38,16 @@ async function ensureDesignerTemplatePublicId(input: {
   }
 
   const pngBuf = await renderStudioTemplatePng({
-    brandName: input.theme.brandName,
-    primaryHex: input.theme.primaryHex,
-    bgHex: input.theme.bgHex,
+    clientId: input.brand.id,
+    brandName: input.brand.theme.displayName,
+    primaryHex: input.brand.theme.primaryHex,
+    bgHex: input.brand.theme.bgHex,
     role: input.role,
     slideIndex: input.slideIndex,
     totalSlides: input.totalSlides,
-    watermarkWord: input.watermarkWord,
+    watermarkWord: input.brand.theme.watermarkWord,
+    productHeaderBadge: input.brand.theme.productHeaderBadge,
+    ctaFooterLabel: input.brand.theme.ctaFooterLabel,
   });
 
   const uploaded = await uploadToCloudinary({
@@ -97,7 +77,9 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
   height: number;
 }> {
   const { cloudName } = getCloudinaryConfig();
-  const theme = BRAND_THEMES[input.clientId || "ace-gear"] || BRAND_THEMES["ace-gear"];
+  const brand = getBrandConfig(input.clientId);
+  const { theme } = brand;
+  const arabicFont = getBrandCloudinaryFont(brand);
   const width = 1080;
   const height = 1350;
 
@@ -105,24 +87,35 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
   const hasPhoto = Boolean(input.sourcePublicId);
 
   if (hasPhoto && input.sourcePublicId) {
-    const photoUrl = `https://res.cloudinary.com/${cloudName}/image/upload/c_fill,g_auto,w_944,h_640,f_jpg,q_auto/${input.sourcePublicId}.jpg`;
-    const composedBuf = await renderStudioTemplatePng({
-      brandName: theme.brandName,
-      primaryHex: theme.primaryHex,
-      bgHex: theme.bgHex,
-      role: "product",
-      photoUrl,
-    });
-    const uploaded = await uploadToCloudinary({
-      file: composedBuf,
-      folder: `${theme.clientId}/social-cards`,
-      resourceType: "image",
-      filename: `card-${Date.now()}.png`,
-    });
-    basePublicId = uploaded.publicId;
+    const rawSourcePublicId = input.sourcePublicId;
+    try {
+      const photoUrl = `https://res.cloudinary.com/${cloudName}/image/upload/c_fill,g_auto,w_944,h_640,f_jpg,q_auto/${rawSourcePublicId}.jpg`;
+      const composedBuf = await renderStudioTemplatePng({
+        clientId: brand.id,
+        brandName: theme.displayName,
+        primaryHex: theme.primaryHex,
+        bgHex: theme.bgHex,
+        role: "product",
+        productHeaderBadge: theme.productHeaderBadge,
+        ctaFooterLabel: theme.ctaFooterLabel,
+        photoUrl,
+      });
+      const uploaded = await uploadToCloudinary({
+        file: composedBuf,
+        folder: `${brand.cloudinaryFolder}/social-cards`,
+        resourceType: "image",
+        filename: `card-${Date.now()}.png`,
+      });
+      basePublicId = uploaded.publicId;
+    } finally {
+      // Immediately clean up the raw intermediate photo upload so zero orphan images leak on Cloudinary.
+      if (!rawSourcePublicId.startsWith("studio-system/")) {
+        await deleteFromCloudinary(rawSourcePublicId, "image").catch(() => false);
+      }
+    }
   } else {
     basePublicId = await ensureDesignerTemplatePublicId({
-      theme,
+      brand,
       role: "product",
       slideIndex: 1,
       totalSlides: 1,
@@ -133,20 +126,20 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
 
   if (input.badgeText) {
     layers.push(
-      `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_28_center:${sanitizeOverlay(`  ${input.badgeText}  `)}`,
+      `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${arabicFont}_28_center:${sanitizeOverlay(`  ${input.badgeText}  `)}`,
       `fl_layer_apply,g_north,y_${hasPhoto ? 850 : 285}`
     );
   }
 
   layers.push(
-    `co_rgb:${theme.textHex},c_fit,w_840,l_text:${ARABIC_FONT}_${hasPhoto ? 54 : 66}_center:${sanitizeOverlay(input.headline)}`,
+    `co_rgb:${theme.textHex},c_fit,w_840,l_text:${arabicFont}_${hasPhoto ? 54 : 66}_center:${sanitizeOverlay(input.headline)}`,
     `fl_layer_apply,g_north,y_${hasPhoto ? 935 : 460}`
   );
 
   const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("  -  ");
   if (bottomLine) {
     layers.push(
-      `co_rgb:${theme.primaryHex},c_fit,w_820,l_text:${ARABIC_FONT}_${hasPhoto ? 44 : 44}_center:${sanitizeOverlay(bottomLine)}`,
+      `co_rgb:${theme.primaryHex},c_fit,w_820,l_text:${arabicFont}_44_center:${sanitizeOverlay(bottomLine)}`,
       `fl_layer_apply,g_north,y_${hasPhoto ? 1110 : 760}`
     );
   }
@@ -162,7 +155,9 @@ export async function buildBrandedCarouselUrls(input: {
   slides: Array<{ headline: string; subline?: string; sourcePublicId?: string; badgeText?: string }>;
 }): Promise<Array<{ imageUrl: string; publicId: string; slideNumber: number }>> {
   const { cloudName } = getCloudinaryConfig();
-  const theme = BRAND_THEMES[input.clientId || "ace-gear"] || BRAND_THEMES["ace-gear"];
+  const brand = getBrandConfig(input.clientId);
+  const { theme } = brand;
+  const arabicFont = getBrandCloudinaryFont(brand);
   const total = input.slides.length;
 
   // توليد وتجهيز كل السلايدات بالتوازي لتجنب Timeout على Vercel
@@ -172,11 +167,10 @@ export async function buildBrandedCarouselUrls(input: {
       const role: CardTemplateRole = i === 0 ? "cover" : i === total - 1 ? "cta" : "content";
 
       const basePublicId = await ensureDesignerTemplatePublicId({
-        theme,
+        brand,
         role,
         slideIndex: slideNum,
         totalSlides: total,
-        watermarkWord: theme.clientId === "am-elixir" ? "LUXURY" : "PRO GUIDE",
       });
 
       const layers: string[] = [];
@@ -184,51 +178,51 @@ export async function buildBrandedCarouselUrls(input: {
       if (role === "cover") {
         if (s.badgeText) {
           layers.push(
-            `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_30_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
+            `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${arabicFont}_30_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
             "fl_layer_apply,g_north,y_285"
           );
         }
         layers.push(
-          `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_70_center:${sanitizeOverlay(s.headline)}`,
+          `co_rgb:${theme.textHex},c_fit,w_820,l_text:${arabicFont}_70_center:${sanitizeOverlay(s.headline)}`,
           "fl_layer_apply,g_north,y_440"
         );
         if (s.subline) {
           layers.push(
-            `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center:${sanitizeOverlay(s.subline)}`,
+            `co_rgb:CBD5E1,c_fit,w_780,l_text:${arabicFont}_40_center:${sanitizeOverlay(s.subline)}`,
             "fl_layer_apply,g_north,y_825"
           );
         }
       } else if (role === "content") {
         if (s.badgeText) {
           layers.push(
-            `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_28_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
+            `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${arabicFont}_28_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
             "fl_layer_apply,g_north,y_265"
           );
         }
         layers.push(
-          `co_rgb:${theme.textHex},c_fit,w_800,l_text:${ARABIC_FONT}_62_center:${sanitizeOverlay(s.headline)}`,
+          `co_rgb:${theme.textHex},c_fit,w_800,l_text:${arabicFont}_62_center:${sanitizeOverlay(s.headline)}`,
           "fl_layer_apply,g_north,y_400"
         );
         if (s.subline) {
           layers.push(
-            `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center:${sanitizeOverlay(s.subline)}`,
+            `co_rgb:CBD5E1,c_fit,w_780,l_text:${arabicFont}_40_center:${sanitizeOverlay(s.subline)}`,
             "fl_layer_apply,g_north,y_745"
           );
         }
       } else {
         layers.push(
-          `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_64_center:${sanitizeOverlay(s.headline)}`,
+          `co_rgb:${theme.textHex},c_fit,w_820,l_text:${arabicFont}_64_center:${sanitizeOverlay(s.headline)}`,
           "fl_layer_apply,g_north,y_340"
         );
         if (s.subline) {
           layers.push(
-            `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_38_center:${sanitizeOverlay(s.subline)}`,
+            `co_rgb:CBD5E1,c_fit,w_780,l_text:${arabicFont}_38_center:${sanitizeOverlay(s.subline)}`,
             "fl_layer_apply,g_north,y_600"
           );
         }
-        const ctaLabel = (s.badgeText || "اكتب تفاصيل في كومنت").slice(0, 28);
+        const ctaLabel = (s.badgeText || theme.defaultCtaButtonText).slice(0, 28);
         layers.push(
-          `co_rgb:${theme.bgHex},c_fit,w_580,l_text:${ARABIC_FONT}_38_center:${sanitizeOverlay(ctaLabel)}`,
+          `co_rgb:${theme.bgHex},c_fit,w_580,l_text:${arabicFont}_38_center:${sanitizeOverlay(ctaLabel)}`,
           "fl_layer_apply,g_north,y_892"
         );
       }

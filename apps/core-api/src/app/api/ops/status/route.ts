@@ -5,32 +5,15 @@ import {
   runFullSystemStatus,
   runModelsRadar,
 } from "@/lib/ops/system-monitor";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
+import { sendAdminTelegramMessage } from "@/lib/telegram";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function isAuthorized(req: NextRequest): boolean {
-  const secret = (process.env.MONITORING_WEBHOOK_SECRET || process.env.CRON_SECRET || "").trim();
-  if (!secret) return true;
-  const headerSecret = (req.headers.get("x-monitoring-secret") || "").trim();
-  const auth = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-  return headerSecret === secret || auth === secret;
-}
-
-async function sendAdminTelegram(text: string): Promise<void> {
-  const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const chatId = (process.env.ADMIN_CHAT_ID || process.env.TELEGRAM_ADMIN_CHAT_ID || process.env.TELEGRAM_CHAT_ID || "").trim();
-  if (!token || !chatId) return;
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text }),
-    signal: AbortSignal.timeout(10000),
-  });
-}
+export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!isAuthorizedMonitoringRequest(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -40,7 +23,7 @@ export async function GET(req: NextRequest) {
 
   if (notifyMode === "always" || (notifyMode === "alerts" && allAlerts.length > 0)) {
     const combined = `${formatSystemStatusTelegram(system)}\n\n${formatModelsRadarTelegram(models)}`;
-    await sendAdminTelegram(combined);
+    await sendAdminTelegramMessage(combined);
   }
 
   return NextResponse.json({

@@ -22,8 +22,9 @@ async function createManualFallback(info: ShippingOrderInfo, reason: string): Pr
   const cod = Math.max(0, Number(info.codAmountEgp ?? 0));
   const manualTracking = `ACE-PREPAID-${info.orderId}`;
   const db = getSupabaseAdmin();
+  let dbWarn = "";
   if (db) {
-    await db.from("shipments").insert({
+    const { error } = await db.from("shipments").insert({
       order_id: info.orderId,
       provider: "manual",
       tracking_number: manualTracking,
@@ -31,11 +32,15 @@ async function createManualFallback(info: ShippingOrderInfo, reason: string): Pr
       cod_expected_minor: Math.round(cod * 100),
       cod_settled_minor: 0,
     });
+    if (error) {
+      console.error("Failed inserting manual shipment:", error.message);
+      dbWarn = ` (تنبيه: تعذر حفظ الشحنة في قاعدة البيانات: ${error.message})`;
+    }
   }
   return {
     provider: "manual",
     trackingNumber: manualTracking,
-    note: `تم تسجيل الشحنة بوضع Manual (${reason}).`,
+    note: `تم تسجيل الشحنة بوضع Manual (${reason}).${dbWarn}`,
   };
 }
 

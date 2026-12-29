@@ -50,7 +50,7 @@ export async function logAiUsage(entry: UsageLogEntry): Promise<void> {
     const prompt = entry.promptTokens ?? 0;
     const completion = entry.completionTokens ?? 0;
     const total = entry.totalTokens ?? prompt + completion;
-    await db.from("ops_ai_usage").insert({
+    const { error } = await db.from("ops_ai_usage").insert({
       provider: entry.provider,
       model: entry.model,
       role: entry.role,
@@ -64,6 +64,9 @@ export async function logAiUsage(entry: UsageLogEntry): Promise<void> {
       limit_tokens: entry.limitTokens ?? null,
       remaining_tokens: entry.remainingTokens ?? null,
     });
+    if (error) {
+      console.error("logAiUsage insert failed:", error.message);
+    }
   } catch {
     // التسجيل لا يعطّل مسار العمل أبداً
   }
@@ -88,7 +91,7 @@ export async function buildUsageReport(): Promise<string> {
   const roleMap = [
     "🗺️ توزيع الموديلات الحالي في 7oksha:",
     "• الردود اليومية والأدوات: nemotron-3.5-super-vl-120b (NIM) -> qwen/qwen3.8-27b (Groq) -> openai/gpt-oss-120b (Groq)",
-    "• الشكاوى والإقناع: openai/gpt-oss-120b (Groq) -> nemotron-3.5-super-vl-120b (NIM) -> nemotron-3.5-super-vl-120b (NIM)",
+    "• الشكاوى والإقناع: openai/gpt-oss-120b (Groq) -> nemotron-3.5-super-vl-120b (NIM) -> gemini-3.5-flash-lite (Google)",
     "• التصنيف والذاكرة: qwen/qwen3.8-27b (Groq) -> openai/gpt-oss-20b (Groq)",
     "• الفويس نوتس: gemini-3.5-flash-lite (Google) -> whisper-large-v3 (Groq)",
     "• التسويق والمحتوى: nemotron-3.5-super-vl-120b (NIM) -> openai/gpt-oss-120b (Groq)\n• التحليل الثقيل (Actions): nvidia/nemotron-3-ultra-550b-a55b (NIM)",

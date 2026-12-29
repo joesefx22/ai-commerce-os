@@ -1,16 +1,20 @@
 import React from "react";
 import { ImageResponse } from "next/og";
+import { getBrandConfig } from "../brands/registry";
 
 export type CardTemplateRole = "cover" | "content" | "cta" | "product";
 
 export interface TemplateRenderOptions {
-  brandName: string;
-  primaryHex: string;
-  bgHex: string;
+  clientId?: string;
+  brandName?: string;
+  primaryHex?: string;
+  bgHex?: string;
   role: CardTemplateRole;
   slideIndex?: number;
   totalSlides?: number;
   watermarkWord?: string;
+  productHeaderBadge?: string;
+  ctaFooterLabel?: string;
   photoUrl?: string;
 }
 
@@ -25,8 +29,13 @@ function hexToRgba(hex: string, alpha: number): string {
 export async function renderStudioTemplatePng(opts: TemplateRenderOptions): Promise<Buffer> {
   const width = 1080;
   const height = 1350;
-  const primary = `#${opts.primaryHex.replace("#", "")}`;
-  const bg = `#${opts.bgHex.replace("#", "")}`;
+  const brandTheme = getBrandConfig(opts.clientId).theme;
+  const brandDisplayName = (opts.brandName || brandTheme.displayName).toUpperCase();
+  const primary = `#${(opts.primaryHex || brandTheme.primaryHex).replace("#", "")}`;
+  const bg = `#${(opts.bgHex || brandTheme.bgHex).replace("#", "")}`;
+  const watermark = (opts.watermarkWord || brandTheme.watermarkWord).toUpperCase();
+  const productHeaderBadge = (opts.productHeaderBadge || brandTheme.productHeaderBadge).toUpperCase();
+  const ctaFooterLabel = (opts.ctaFooterLabel || brandTheme.ctaFooterLabel).toUpperCase();
   const slideNum = opts.slideIndex ?? 1;
   const total = opts.totalSlides ?? 5;
   const isCarousel = opts.role !== "product";
@@ -95,7 +104,7 @@ export async function renderStudioTemplatePng(opts: TemplateRenderOptions): Prom
               color: "#F8FAFC",
             }}
           >
-            {opts.brandName.toUpperCase()}
+            {brandDisplayName}
           </div>
         </div>
 
@@ -131,7 +140,7 @@ export async function renderStudioTemplatePng(opts: TemplateRenderOptions): Prom
               letterSpacing: 2,
             }}
           >
-            ORIGINAL GEAR
+            {productHeaderBadge}
           </div>
         )}
       </div>
@@ -154,7 +163,7 @@ export async function renderStudioTemplatePng(opts: TemplateRenderOptions): Prom
               color: hexToRgba(primary, 0.06),
             }}
           >
-            {(opts.watermarkWord || "PRO GUIDE").toUpperCase()}
+            {watermark}
           </div>
 
           {/* إطار الغلاف السينمائي */}
@@ -305,7 +314,7 @@ export async function renderStudioTemplatePng(opts: TemplateRenderOptions): Prom
                 color: "#94A3B8",
               }}
             >
-              100% ORIGINAL  •  INSPECTED  •  EGYPT DELIVERY
+              {ctaFooterLabel}
             </div>
           </div>
         </div>

@@ -712,9 +712,17 @@ async function main() {
     checked_at: new Date().toISOString(),
   };
 
+  const resolvedClientId = String(brief.client_id || brandProfile.client_id || "").trim();
+  const ctaFooterText =
+    String(brief.cta_footer_text || brandProfile.cta_rules?.footer_text || "").trim() ||
+    (Array.isArray(brandProfile.cta_rules?.trust_badges) && brandProfile.cta_rules.trust_badges.length > 0
+      ? brandProfile.cta_rules.trust_badges.join(" • ")
+      : String(brief.product_truth?.shipping || "").trim());
+
   const propsV3 = {
     projectId: brief.project_id,
     brand: {
+      clientId: resolvedClientId || undefined,
       brandName: brandProfile.brand_name,
       brandNameAr: brandProfile.brand_name_ar,
       primaryColor: brandProfile.identity.primary_color,
@@ -724,6 +732,7 @@ async function main() {
       dangerColor: brandProfile.identity.danger_color || "#FF4D5E",
       fontAr: brandProfile.identity.font_ar || "Cairo",
       archetype: resolvedArchetype,
+      ctaFooterText,
     },
     audioFile: "v3_mix.mp3",
     totalDurationInFrames: cursorFrames,

@@ -19,20 +19,30 @@ export interface SiteCheckResult {
   error?: string;
 }
 
-export const MONITORED_SITES: MonitoredSite[] = [
-  {
-    id: "ace-gear-store",
-    name: "Ace Gear Store",
-    url: "https://ace-gear-store-3vk1.vercel.app/ar",
-    stackHint: "Next.js + Payload CMS + Supabase on Vercel",
-  },
-  {
-    id: "am-elixir",
-    name: "A&M Elixir",
-    url: "https://a-m-elixir.vercel.app/",
-    stackHint: "Perfume Landing Page on Vercel",
-  },
-];
+const DEFAULT_ACE_GEAR_STORE_URL = "https://ace-gear-store-3vk1.vercel.app/ar";
+const DEFAULT_AM_ELIXIR_URL = "https://a-m-elixir.vercel.app/";
+
+export function getMonitoredSites(): MonitoredSite[] {
+  const aceGearUrl = (process.env.ACE_GEAR_STORE_URL || "").trim() || DEFAULT_ACE_GEAR_STORE_URL;
+  const amElixirUrl = (process.env.AM_ELIXIR_STORE_URL || "").trim() || DEFAULT_AM_ELIXIR_URL;
+
+  return [
+    {
+      id: "ace-gear-store",
+      name: "Ace Gear Store",
+      url: aceGearUrl,
+      stackHint: "Next.js + Payload CMS + Supabase on Vercel",
+    },
+    {
+      id: "am-elixir",
+      name: "A&M Elixir",
+      url: amElixirUrl,
+      stackHint: "Perfume Landing Page on Vercel",
+    },
+  ];
+}
+
+export const MONITORED_SITES: MonitoredSite[] = getMonitoredSites();
 
 const CRASH_SIGNATURES = [
   "FUNCTION_INVOCATION_FAILED",
@@ -117,5 +127,5 @@ export async function checkSingleSite(site: MonitoredSite): Promise<SiteCheckRes
 }
 
 export async function checkAllSites(): Promise<SiteCheckResult[]> {
-  return Promise.all(MONITORED_SITES.map(checkSingleSite));
+  return Promise.all(getMonitoredSites().map(checkSingleSite));
 }

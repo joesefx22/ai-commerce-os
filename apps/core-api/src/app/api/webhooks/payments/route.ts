@@ -6,9 +6,10 @@ import {
   verifyBankHmac,
 } from "@/lib/security/bank-parser";
 import { createPrepaidShipment } from "@/lib/shipping";
-import { approvalKeyboard, sendTelegramMessage } from "@/lib/telegram";
+import { approvalKeyboard, getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 interface IncomingBankPayload {
   packageName?: string;
@@ -23,7 +24,7 @@ interface IncomingBankPayload {
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
   const sig = req.headers.get("x-bank-signature");
-  const adminChatId = process.env.ADMIN_CHAT_ID;
+  const adminChatId = getAdminChatId();
 
   // === الحاجز 1: التحقق من توقيع HMAC-SHA256 ===
   if (!verifyBankHmac(rawBody, sig)) {
@@ -54,7 +55,7 @@ export async function POST(req: NextRequest) {
 
   // === الحاجز 2: منع تزوير الـ SMS (قبول حزم تطبيقات البنوك الرسمية فقط) ===
   if (source === "android_app" && !isAllowedBankPackage(packageName)) {
-    await db.from("ops_bank_transactions").insert({
+    const { error: spoofErr } = await db.from("ops_bank_transactions").insert({
       reference_id: `SPOOF-${Date.now()}`,
       source,
       package_name: packageName || "unknown",
@@ -62,6 +63,9 @@ export async function POST(req: NextRequest) {
       status: "suspicious",
       raw_text: rawText.slice(0, 500),
     });
+    if (spoofErr) {
+      console.error("Failed logging spoof bank tx:", spoofErr.message);
+    }
 
     if (adminChatId) {
       await sendTelegramMessage(
@@ -102,7 +106,7 @@ export async function POST(req: NextRequest) {
     .from("ops_bank_account_state")
     .select("*")
     .eq("id", 1)
-    .single();
+    .maybeSingle();
 
   const suspiciousReasons: string[] = [];
   if (bankState?.account_last4 && accountLast4 && bankState.account_last4 !== accountLast4) {
@@ -123,7 +127,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (suspiciousReasons.length > 0) {
-    await db.from("ops_bank_transactions").insert({
+    const { error: suspErr } = await db.from("ops_bank_transactions").insert({
       reference_id: referenceId,
       source,
       package_name: packageName,
@@ -132,6 +136,9 @@ export async function POST(req: NextRequest) {
       status: "suspicious",
       raw_text: rawText.slice(0, 500),
     });
+    if (suspErr) {
+      console.error("Failed logging suspicious bank tx:", suspErr.message);
+    }
 
     if (adminChatId) {
       await sendTelegramMessage(
@@ -161,7 +168,7 @@ export async function POST(req: NextRequest) {
       ? "لم يتم العثور على طلب مطابق بنفس القروش بالظبط (ربما العميل حوّل الرقم الصحيح ونسي الكسور)."
       : `المبلغ (${formatEgpFromMinor(amountMinor)} ج.م) يتجاوز سقف الأتمتة (${formatEgpFromMinor(maxAutoMinor)} ج.م).`;
 
-    await db.from("ops_bank_transactions").insert({
+    const { error: txErr } = await db.from("ops_bank_transactions").insert({
       reference_id: referenceId,
       source,
       package_name: packageName,
@@ -171,16 +178,23 @@ export async function POST(req: NextRequest) {
       status: "needs_review",
       raw_text: rawText.slice(0, 500),
     });
+    if (txErr) {
+      console.error("Failed inserting needs_review bank tx:", txErr.message);
+      return NextResponse.json({ ok: false, error: `DB audit insert failed: ${txErr.message}` }, { status: 500 });
+    }
 
-    if (balanceAfterMinor) {
-      await db
+    if (balanceAfterMinor !== null && balanceAfterMinor !== undefined) {
+      const { error: balErr } = await db
         .from("ops_bank_account_state")
         .update({ last_known_balance_minor: balanceAfterMinor, updated_at: new Date().toISOString() })
         .eq("id", 1);
+      if (balErr) {
+        console.error("Failed updating bank balance state:", balErr.message);
+      }
     }
 
     if (matched) {
-      await db.from("ops_pending_approvals").insert({
+      const { error: apprErr } = await db.from("ops_pending_approvals").insert({
         id: approvalId,
         task_type: "confirm_instapay",
         status: "pending",
@@ -191,6 +205,9 @@ export async function POST(req: NextRequest) {
           customer_name: matched.customer_name,
         },
       });
+      if (apprErr) {
+        console.error("Failed inserting pending approval:", apprErr.message);
+      }
     }
 
     if (adminChatId) {
@@ -215,7 +232,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: rpcErr.message }, { status: 500 });
   }
 
-  await db.from("ops_bank_transactions").insert({
+  const { error: matchedTxErr } = await db.from("ops_bank_transactions").insert({
     reference_id: referenceId,
     source,
     package_name: packageName,
@@ -225,12 +242,20 @@ export async function POST(req: NextRequest) {
     status: "matched",
     raw_text: rawText.slice(0, 500),
   });
+  let txAuditWarn = "";
+  if (matchedTxErr) {
+    console.error("Failed inserting matched bank tx:", matchedTxErr.message);
+    txAuditWarn = `\n⚠️ تعذر تسجيل سجل التحويل البنكي في ops_bank_transactions: ${matchedTxErr.message}`;
+  }
 
-  if (balanceAfterMinor) {
-    await db
+  if (balanceAfterMinor !== null && balanceAfterMinor !== undefined) {
+    const { error: balErr } = await db
       .from("ops_bank_account_state")
       .update({ last_known_balance_minor: balanceAfterMinor, updated_at: new Date().toISOString() })
       .eq("id", 1);
+    if (balErr) {
+      console.error("Failed updating bank balance state:", balErr.message);
+    }
   }
 
   let shippingNote = "";
@@ -253,7 +278,7 @@ export async function POST(req: NextRequest) {
   if (adminChatId) {
     await sendTelegramMessage(
       adminChatId,
-      `✅ تم رصد تحويل InstaPay وتأكيد الطلب أوتوماتيك!\n\n• رقم الطلب: #${matched.id}\n• العميل: ${matched.customer_name} (${matched.customer_phone})\n• المبلغ المستلم: ${formatEgpFromMinor(amountMinor)} ج.م\n• المرجع البنكي: ${referenceId}\n• الشحن: ${shippingNote}`
+      `✅ تم رصد تحويل InstaPay وتأكيد الطلب أوتوماتيك!\n\n• رقم الطلب: #${matched.id}\n• العميل: ${matched.customer_name} (${matched.customer_phone})\n• المبلغ المستلم: ${formatEgpFromMinor(amountMinor)} ج.م\n• المرجع البنكي: ${referenceId}\n• الشحن: ${shippingNote}${txAuditWarn}`
     );
   }
 

@@ -18,6 +18,7 @@ const defaultV2Props: AceReelV2Props = {
 const defaultV3Props: StudioReelV3Props = {
   projectId: "golden-01-cinematic",
   brand: {
+    clientId: "ace-gear",
     brandName: "Ace Gear Store",
     brandNameAr: "إيس جير ستور",
     primaryColor: "#00B8FF",
@@ -27,6 +28,7 @@ const defaultV3Props: StudioReelV3Props = {
     dangerColor: "#FF4D5E",
     fontAr: "Cairo",
     archetype: "cinematic",
+    ctaFooterText: "أصلي 100% • فحص فني كامل • شحن مجاني فوق 6,000 ج.م",
   },
   audioFile: "",
   totalDurationInFrames: 540,

@@ -20,7 +20,25 @@ export const PROVIDER_ENDPOINTS = {
   mistral: "https://api.mistral.ai/v1",
 } as const;
 
-export function getModelConfig() {
+export interface ModelConfig {
+  nvidiaQwen: string;
+  nvidiaAgent: string;
+  nvidiaFast: string;
+  nvidiaUltra: string;
+  groqPrimary: string;
+  groqSmart: string;
+  groqFast: string;
+  groqJson: string;
+  groqWhisper: string;
+  geminiVoice: string;
+  geminiFast: string;
+  geminiPro: string;
+  geminiJsonPrimary: string;
+  geminiJsonFallback: string;
+  mistralFallback: string;
+}
+
+export function getModelConfig(): ModelConfig {
   return {
     // NVIDIA NIM (الأقوى في الجودة والرد البشري والأدوات)
     nvidiaQwen: process.env.NVIDIA_QWEN_MODEL?.trim() || "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -32,12 +50,15 @@ export function getModelConfig() {
     groqPrimary: process.env.GROQ_PRIMARY_MODEL?.trim() || "qwen/qwen3.8-27b",
     groqSmart: process.env.GROQ_SMART_MODEL?.trim() || "openai/gpt-oss-120b",
     groqFast: process.env.GROQ_FAST_MODEL?.trim() || "openai/gpt-oss-20b",
+    groqJson: process.env.GROQ_JSON_MODEL?.trim() || "llama-3.3-70b-versatile",
     groqWhisper: process.env.GROQ_WHISPER_MODEL?.trim() || "whisper-large-v3",
 
-    // Google AI Studio (الفويس نوتس + احتياطي طوارئ)
+    // Google AI Studio (JSON السريع + الفويس نوتس + احتياطي طوارئ)
     geminiVoice: process.env.GEMINI_VOICE_MODEL?.trim() || "gemini-3.5-flash-lite",
     geminiFast: process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite",
     geminiPro: process.env.GEMINI_PRO_MODEL?.trim() || "gemini-pro-latest",
+    geminiJsonPrimary: process.env.GEMINI_JSON_PRIMARY_MODEL?.trim() || "gemini-2.5-flash",
+    geminiJsonFallback: process.env.GEMINI_JSON_FALLBACK_MODEL?.trim() || "gemini-2.0-flash",
 
     // Mistral (معطّل افتراضياً بسبب 402)
     mistralFallback: process.env.MISTRAL_FALLBACK_MODEL?.trim() || "mistral-small-latest",
@@ -70,6 +91,7 @@ export async function callOpenAICompat(params: {
   role?: string;
   messages: Array<Record<string, unknown>>;
   tools?: Array<Record<string, unknown>>;
+  responseFormat?: { type: "json_object" };
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
@@ -88,11 +110,13 @@ export async function callOpenAICompat(params: {
   };
 
   if (params.maxTokens) body.max_tokens = params.maxTokens;
+  if (params.responseFormat) body.response_format = params.responseFormat;
   if (params.tools && params.tools.length > 0) {
     body.tools = params.tools;
     body.tool_choice = "auto";
   }
 
+  let usageLogged = false;
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -101,7 +125,7 @@ export async function callOpenAICompat(params: {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(params.timeoutMs ?? 30000),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 20000),
     });
 
     const limitReq = parseHeaderInt(res.headers.get("x-ratelimit-limit-requests"));
@@ -111,7 +135,8 @@ export async function callOpenAICompat(params: {
 
     if (!res.ok) {
       const errText = (await res.text()).slice(0, 220);
-      void logAiUsage({
+      usageLogged = true;
+      await logAiUsage({
         provider: params.provider,
         model: params.model,
         role: params.role || "general",
@@ -127,7 +152,8 @@ export async function callOpenAICompat(params: {
 
     const data = await res.json();
     const usage = data.usage || {};
-    void logAiUsage({
+    usageLogged = true;
+    await logAiUsage({
       provider: params.provider,
       model: params.model,
       role: params.role || "general",
@@ -151,8 +177,8 @@ export async function callOpenAICompat(params: {
 
     return { text, toolCalls, rawMessage };
   } catch (err) {
-    if (err instanceof Error && err.name === "TimeoutError") {
-      void logAiUsage({
+    if (!usageLogged) {
+      await logAiUsage({
         provider: params.provider,
         model: params.model,
         role: params.role || "general",
@@ -170,6 +196,7 @@ export async function callGoogleAI(params: {
   system: string;
   user: string;
   temperature?: number;
+  responseMimeType?: "application/json" | "text/plain";
   timeoutMs?: number;
 }): Promise<string> {
   const apiKey = getProviderKey("gemini");
@@ -177,46 +204,69 @@ export async function callGoogleAI(params: {
 
   const started = Date.now();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent?key=${apiKey}`;
+  const generationConfig: Record<string, unknown> = {
+    temperature: params.temperature ?? 0.25,
+  };
+  if (params.responseMimeType) {
+    generationConfig.responseMimeType = params.responseMimeType;
+  }
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: params.system }] },
-      contents: [{ role: "user", parts: [{ text: params.user }] }],
-      generationConfig: { temperature: params.temperature ?? 0.25 },
-    }),
-    signal: AbortSignal.timeout(params.timeoutMs ?? 25000),
-  });
+  let usageLogged = false;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: params.system }] },
+        contents: [{ role: "user", parts: [{ text: params.user }] }],
+        generationConfig,
+      }),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 18000),
+    });
 
-  if (!res.ok) {
-    void logAiUsage({
+    if (!res.ok) {
+      usageLogged = true;
+      await logAiUsage({
+        provider: "gemini",
+        model: params.model,
+        role: params.role || "general",
+        latencyMs: Date.now() - started,
+        ok: false,
+      });
+      throw new Error(`GoogleAI (${params.model}) HTTP ${res.status}: ${(await res.text()).slice(0, 220)}`);
+    }
+
+    const data = await res.json();
+    const meta = data.usageMetadata || {};
+    usageLogged = true;
+    await logAiUsage({
       provider: "gemini",
       model: params.model,
       role: params.role || "general",
+      promptTokens: Number(meta.promptTokenCount || 0),
+      completionTokens: Number(meta.candidatesTokenCount || 0),
+      totalTokens: Number(meta.totalTokenCount || 0),
       latencyMs: Date.now() - started,
-      ok: false,
+      ok: true,
     });
-    throw new Error(`GoogleAI (${params.model}) HTTP ${res.status}: ${(await res.text()).slice(0, 220)}`);
+
+    const parts = (data.candidates?.[0]?.content?.parts || []) as Array<{ text?: string }>;
+    const rawText = parts.map((p) => p.text || "").join("\n").trim();
+    const text = stripThinkingTags(rawText);
+    if (!text) throw new Error(`GoogleAI (${params.model}) returned empty response`);
+    return text;
+  } catch (err) {
+    if (!usageLogged) {
+      await logAiUsage({
+        provider: "gemini",
+        model: params.model,
+        role: params.role || "general",
+        latencyMs: Date.now() - started,
+        ok: false,
+      });
+    }
+    throw err;
   }
-
-  const data = await res.json();
-  const meta = data.usageMetadata || {};
-  void logAiUsage({
-    provider: "gemini",
-    model: params.model,
-    role: params.role || "general",
-    promptTokens: Number(meta.promptTokenCount || 0),
-    completionTokens: Number(meta.candidatesTokenCount || 0),
-    totalTokens: Number(meta.totalTokenCount || 0),
-    latencyMs: Date.now() - started,
-    ok: true,
-  });
-
-  const parts = (data.candidates?.[0]?.content?.parts || []) as Array<{ text?: string }>;
-  const text = parts.map((p) => p.text || "").join("\n").trim();
-  if (!text) throw new Error(`GoogleAI (${params.model}) returned empty response`);
-  return text;
 }
 
 export async function listOpenAICompatModels(

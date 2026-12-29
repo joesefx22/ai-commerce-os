@@ -43,6 +43,7 @@ export async function createBostaShipment(info: ShippingOrderInfo): Promise<Ship
       Authorization: bostaKey,
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!res.ok) {
@@ -56,8 +57,9 @@ export async function createBostaShipment(info: ShippingOrderInfo): Promise<Ship
   const bostaId = String(data?._id || data?.data?._id || "");
 
   const db = getSupabaseAdmin();
+  let dbWarn = "";
   if (db) {
-    await db.from("shipments").insert({
+    const { error } = await db.from("shipments").insert({
       order_id: info.orderId,
       provider: "bosta",
       tracking_number: trackingNumber,
@@ -66,11 +68,15 @@ export async function createBostaShipment(info: ShippingOrderInfo): Promise<Ship
       cod_expected_minor: Math.round(cod * 100),
       cod_settled_minor: 0,
     });
+    if (error) {
+      console.error("Failed inserting Bosta shipment:", error.message);
+      dbWarn = ` (تنبيه: تعذر حفظ الشحنة في قاعدة البيانات: ${error.message})`;
+    }
   }
 
   return {
     provider: "bosta",
     trackingNumber,
-    note: `تم إصدار بوليصة Bosta أوتوماتيك برقم تتبع: ${trackingNumber} (تحصيل: ${cod} ج.م).`,
+    note: `تم إصدار بوليصة Bosta أوتوماتيك برقم تتبع: ${trackingNumber} (تحصيل: ${cod} ج.م).${dbWarn}`,
   };
 }

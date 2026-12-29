@@ -1,22 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkAllSites } from "@/lib/sites";
 import { routeAI } from "@/lib/ai/router";
-import { approvalKeyboard, sendTelegramMessage } from "@/lib/telegram";
+import { isAuthorizedMonitoringRequest } from "@/lib/security/auth";
+import { approvalKeyboard, getAdminChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 async function handleCheck(req: NextRequest) {
-  const expectedSecret = process.env.MONITORING_WEBHOOK_SECRET;
-  const headerSecret = req.headers.get("x-monitoring-secret");
-  const querySecret = req.nextUrl.searchParams.get("secret");
-
-  if (expectedSecret && headerSecret !== expectedSecret && querySecret !== expectedSecret) {
+  if (!isAuthorizedMonitoringRequest(req, { allowQuerySecret: true })) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const results = await checkAllSites();
   const issues = results.filter((r) => !r.ok || r.slow);
-  const adminChatId = process.env.ADMIN_CHAT_ID;
+  const adminChatId = getAdminChatId();
 
   if (issues.length > 0 && adminChatId) {
     const summaryPayload = JSON.stringify(

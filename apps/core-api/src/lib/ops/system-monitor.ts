@@ -1,3 +1,4 @@
+import { getSupabaseAdmin } from "../db/supabase";
 import { checkAllSites } from "../sites";
 
 export interface SiteHealth {
@@ -46,10 +47,66 @@ export interface ModelsRadarReport {
   alerts: string[];
 }
 
-function getSupabaseEnv() {
-  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim().replace(/\/$/, "");
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  return { url, key };
+async function checkSupabaseResource(): Promise<ResourceHealth> {
+  const db = getSupabaseAdmin();
+  if (!db) {
+    return {
+      name: "Supabase DB",
+      ok: false,
+      usedLabel: "غير مربوط",
+      percentUsed: null,
+      alert: true,
+      details: "مفاتيح SUPABASE_URL أو SUPABASE_SERVICE_ROLE_KEY ناقصة",
+    };
+  }
+
+  const start = Date.now();
+  try {
+    const { data: rpcData, error: rpcError } = await db.rpc("get_db_health_stats");
+
+    if (!rpcError && rpcData && typeof rpcData === "object") {
+      const data = rpcData as {
+        db_size_mb?: number;
+        free_limit_mb?: number;
+        social_posts_count?: number;
+        social_comments_count?: number;
+      };
+      const usedMb = Number(data.db_size_mb ?? 0);
+      const limitMb = Number(data.free_limit_mb ?? 500);
+      const pct = Math.round((usedMb / Math.max(1, limitMb)) * 1000) / 10;
+      const ms = Date.now() - start;
+      return {
+        name: "Supabase DB",
+        ok: true,
+        usedLabel: `${usedMb} / ${limitMb} MB (${pct}%)`,
+        percentUsed: pct,
+        alert: pct >= 75,
+        details: `استجابة ${ms}ms | بوستات: ${data.social_posts_count ?? 0} | كومنتات: ${data.social_comments_count ?? 0}`,
+      };
+    }
+
+    const { error: pingError } = await db.from("social_posts").select("id").limit(1);
+    const ms = Date.now() - start;
+    return {
+      name: "Supabase DB",
+      ok: !pingError,
+      usedLabel: !pingError
+        ? "متصل (شغّل 002_ops_monitoring_rpc.sql لقراءة الـ MB)"
+        : `خطأ: ${pingError.message.slice(0, 80)}`,
+      percentUsed: null,
+      alert: Boolean(pingError),
+      details: `استجابة ${ms}ms`,
+    };
+  } catch (err) {
+    return {
+      name: "Supabase DB",
+      ok: false,
+      usedLabel: "فشل الاتصال",
+      percentUsed: null,
+      alert: true,
+      details: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 async function checkVercelResource(): Promise<ResourceHealth> {
@@ -153,78 +210,6 @@ async function checkVercelResource(): Promise<ResourceHealth> {
       name: "Vercel Hosting",
       ok: false,
       usedLabel: "خطأ اتصال",
-      percentUsed: null,
-      alert: true,
-      details: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-async function checkSupabaseResource(): Promise<ResourceHealth> {
-  const { url, key } = getSupabaseEnv();
-  if (!url || !key) {
-    return {
-      name: "Supabase DB",
-      ok: false,
-      usedLabel: "غير مربوط",
-      percentUsed: null,
-      alert: true,
-      details: "مفاتيح SUPABASE_URL أو SUPABASE_SERVICE_ROLE_KEY ناقصة",
-    };
-  }
-
-  const start = Date.now();
-  try {
-    const rpcRes = await fetch(`${url}/rest/v1/rpc/get_db_health_stats`, {
-      method: "POST",
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
-      body: "{}",
-      signal: AbortSignal.timeout(8000),
-    });
-
-    if (rpcRes.ok) {
-      const data = (await rpcRes.json()) as {
-        db_size_mb?: number;
-        free_limit_mb?: number;
-        social_posts_count?: number;
-        social_comments_count?: number;
-      };
-      const usedMb = Number(data.db_size_mb ?? 0);
-      const limitMb = Number(data.free_limit_mb ?? 500);
-      const pct = Math.round((usedMb / limitMb) * 1000) / 10;
-      const ms = Date.now() - start;
-      return {
-        name: "Supabase DB",
-        ok: true,
-        usedLabel: `${usedMb} / ${limitMb} MB (${pct}%)`,
-        percentUsed: pct,
-        alert: pct >= 75,
-        details: `استجابة ${ms}ms | بوستات: ${data.social_posts_count ?? 0} | كومنتات: ${data.social_comments_count ?? 0}`,
-      };
-    }
-
-    const ping = await fetch(`${url}/rest/v1/social_posts?select=id&limit=1`, {
-      headers: { apikey: key, Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(8000),
-    });
-    const ms = Date.now() - start;
-    return {
-      name: "Supabase DB",
-      ok: ping.ok,
-      usedLabel: ping.ok ? "متصل (شغّل 002_ops_monitoring_rpc.sql لقراءة الـ MB)" : `HTTP ${ping.status}`,
-      percentUsed: null,
-      alert: !ping.ok,
-      details: `استجابة ${ms}ms`,
-    };
-  } catch (err) {
-    return {
-      name: "Supabase DB",
-      ok: false,
-      usedLabel: "فشل الاتصال",
       percentUsed: null,
       alert: true,
       details: err instanceof Error ? err.message : String(err),
@@ -511,6 +496,20 @@ async function probeGemini(): Promise<ModelProviderHealth> {
   }
 }
 
+async function probeMistral(): Promise<ModelProviderHealth> {
+  if (process.env.MISTRAL_ENABLED !== "true") {
+    return {
+      provider: "Mistral",
+      configured: false,
+      ok: false,
+      status: 0,
+      latencyMs: 0,
+      note: "معطّل (MISTRAL_ENABLED !== true)",
+    };
+  }
+  return probeOpenAiCompatible("Mistral", process.env.MISTRAL_API_KEY, "https://api.mistral.ai/v1/models");
+}
+
 export async function runModelsRadar(): Promise<ModelsRadarReport> {
   const providers = await Promise.all([
     probeGemini(),
@@ -518,7 +517,7 @@ export async function runModelsRadar(): Promise<ModelsRadarReport> {
     probeOpenAiCompatible("Cerebras", process.env.CEREBRAS_API_KEY, "https://api.cerebras.ai/v1/models"),
     probeOpenAiCompatible("NVIDIA NIM", process.env.NVIDIA_API_KEY, "https://integrate.api.nvidia.com/v1/models"),
     probeOpenAiCompatible("OpenRouter", process.env.OPENROUTER_API_KEY, "https://openrouter.ai/api/v1/models"),
-    probeOpenAiCompatible("Mistral", process.env.MISTRAL_API_KEY, "https://api.mistral.ai/v1/models"),
+    probeMistral(),
   ]);
 
   const configured = providers.filter((p) => p.configured);

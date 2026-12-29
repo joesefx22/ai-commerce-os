@@ -23,6 +23,58 @@ import {
 import { AmbientParticles, GiantBackText, LightLeakSweep, StudioSpotlight } from "./VfxLayers";
 import type { BrandThemeV3, StudioReelV3Props, StudioSceneV3 } from "./types";
 
+const ARABIC_FONT_SPECS: Record<string, { googleFamily: string; fallbackStack: string }> = {
+  Cairo: {
+    googleFamily: "Cairo:wght@700;800;900",
+    fallbackStack: "'Cairo', 'Segoe UI', Tahoma, sans-serif",
+  },
+  Amiri: {
+    googleFamily: "Amiri:wght@400;700",
+    fallbackStack: "'Amiri', 'Cairo', Georgia, serif",
+  },
+  Tajawal: {
+    googleFamily: "Tajawal:wght@500;700;800",
+    fallbackStack: "'Tajawal', 'Cairo', 'Segoe UI', Tahoma, sans-serif",
+  },
+  Almarai: {
+    googleFamily: "Almarai:wght@700;800",
+    fallbackStack: "'Almarai', 'Cairo', 'Segoe UI', Tahoma, sans-serif",
+  },
+};
+
+function resolveBrandTypography(fontAr?: string): { importUrl: string; fontFamily: string } {
+  const cleanFont = (fontAr || "Cairo").trim() || "Cairo";
+  const matchedKey = Object.keys(ARABIC_FONT_SPECS).find(
+    (k) => k.toLowerCase() === cleanFont.toLowerCase()
+  );
+  const spec = matchedKey ? ARABIC_FONT_SPECS[matchedKey] : undefined;
+
+  const families = new Set<string>([ARABIC_FONT_SPECS.Cairo.googleFamily]);
+  if (spec) {
+    families.add(spec.googleFamily);
+  }
+
+  const query = Array.from(families)
+    .map((f) => `family=${f}`)
+    .join("&");
+
+  return {
+    importUrl: `https://fonts.googleapis.com/css2?${query}&display=swap`,
+    fontFamily: spec
+      ? spec.fallbackStack
+      : `'${cleanFont}', 'Cairo', 'Segoe UI', Tahoma, sans-serif`,
+  };
+}
+
+function resolveOfferFooterText(brand: BrandThemeV3, scene: StudioSceneV3): string {
+  const explicit = (scene.footerText || brand.ctaFooterText || "").trim();
+  if (explicit) return explicit;
+  if (brand.clientId === "ace-gear") {
+    return "InstaPay • الدفع عند الاستلام";
+  }
+  return "";
+}
+
 const SceneStageV3: React.FC<{
   scene: StudioSceneV3;
   sceneIndex: number;
@@ -306,9 +358,19 @@ const SceneStageV3: React.FC<{
             ctaText={scene.ctaDisplay}
             brand={brand}
           />
-          <div style={{ fontSize: 28, fontWeight: 700, color: "#CBD5E1" }}>
-            InstaPay • الدفع عند الاستلام • شحن مجاني فوق 6,000 ج.م
-          </div>
+          {resolveOfferFooterText(brand, scene) ? (
+            <div
+              style={{
+                fontSize: 28,
+                fontWeight: 700,
+                color: "#CBD5E1",
+                textAlign: "center",
+                padding: "0 48px",
+              }}
+            >
+              {resolveOfferFooterText(brand, scene)}
+            </div>
+          ) : null}
         </AbsoluteFill>
       )}
 
@@ -336,18 +398,19 @@ export const StudioReelV3: React.FC<StudioReelV3Props> = ({
 }) => {
   const frame = useCurrentFrame();
   const ov = Math.max(4, overlapFrames || 10);
+  const typography = resolveBrandTypography(brand.fontAr);
 
   return (
     <AbsoluteFill
       style={{
         backgroundColor: brand.secondaryColor,
         color: brand.textColor,
-        fontFamily: `'${brand.fontAr}', 'Cairo', 'Segoe UI', Tahoma, sans-serif`,
+        fontFamily: typography.fontFamily,
         direction: "rtl",
         overflow: "hidden",
       }}
     >
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@700;800;900&display=swap');`}</style>
+      <style>{`@import url('${typography.importUrl}');`}</style>
 
       {audioFile ? <Audio src={staticFile(audioFile)} /> : null}
 

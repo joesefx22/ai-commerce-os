@@ -1,5 +1,7 @@
-import { routeAI } from "../ai/router";
-import { SKILL_SOCIAL_STRATEGIST } from "../ai/skills/social-media-strategist";
+import { routeFastJson } from "../ai/router";
+import { composeSkillPrompt, resolveBrandContext } from "../ai/skills/router";
+import type { BrandPromptContext } from "../ai/skills/types";
+import { buildBrandUtmUrl, getBrandConfig, type BrandConfig } from "../brands/registry";
 
 export type ContentPillar =
   | "educational"
@@ -32,6 +34,20 @@ export interface SmartCarouselResult {
   provider: string;
 }
 
+interface RawSocialPostPayload extends Record<string, unknown> {
+  caption?: string;
+  hashtags?: unknown;
+  content_pillar?: string;
+}
+
+interface RawCarouselPayload extends Record<string, unknown> {
+  title?: string;
+  content_pillar?: string;
+  slides?: unknown;
+  caption?: string;
+  hashtags?: unknown;
+}
+
 const VALID_PILLARS: ContentPillar[] = [
   "educational",
   "product_spotlight",
@@ -40,154 +56,68 @@ const VALID_PILLARS: ContentPillar[] = [
   "behind_the_scenes",
 ];
 
-function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  const fenceStart = new RegExp("^\\x60{3}(?:json)?\\s*", "i");
-  const fenceEnd = new RegExp("\\s*\\x60{3}$", "i");
-  const cleaned = withoutThink.replace(fenceStart, "").replace(fenceEnd, "").trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) return null;
-  try {
-    return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-async function callFastJsonAI(
-  systemPrompt: string,
-  userPrompt: string
-): Promise<{ parsed: Record<string, unknown>; provider: string } | null> {
-  // 1) Gemini Flash JSON Mode (سريع جداً وممتاز في اللهجة المصرية)
-  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (geminiKey) {
-    for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: {
-                temperature: 0.7,
-                responseMimeType: "application/json",
-              },
-            }),
-            signal: AbortSignal.timeout(14000),
-          }
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
-          const parsed = extractJsonObject(text);
-          if (parsed) return { parsed, provider: `gemini:${model}` };
-        }
-      } catch {
-        // try next model
-      }
-    }
-  }
-
-  // 2) Groq JSON Mode (احتياطي فوري خلال ثانية واحدة)
-  const groqKey = (process.env.GROQ_API_KEY || "").trim();
-  if (groqKey) {
-    try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${groqKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
-          temperature: 0.7,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(12000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const text = data.choices?.[0]?.message?.content || "";
-        const parsed = extractJsonObject(text);
-        if (parsed) return { parsed, provider: "groq:llama-3.3-70b" };
-      }
-    } catch {
-      // fall through to routeAI
-    }
-  }
-
-  // 3) Fallback عبر routeAI العام مع مهلة 15 ثانية
-  try {
-    const ai = await Promise.race([
-      routeAI("chat_complex", systemPrompt, userPrompt),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("routeAI timeout")), 15000)),
-    ]);
-    const parsed = extractJsonObject(ai.text);
-    if (parsed) return { parsed, provider: ai.provider };
-  } catch {
-    // final static fallback
-  }
-
-  return null;
-}
-
-function buildUtm(campaign: string): string {
-  const base = (process.env.ACE_GEAR_STORE_URL || "").trim().replace(/\/$/, "");
-  if (!base) return "";
-  return `${base}?utm_source=social&utm_medium=organic&utm_campaign=${encodeURIComponent(campaign)}`;
-}
-
-function normalizeHashtags(raw: unknown): string[] {
-  if (!Array.isArray(raw)) {
-    return ["#بادل_مصر", "#تنس_مصر", "#AceGearStore", "#PadelEgypt", "#بادل"];
-  }
+function normalizeHashtags(raw: unknown, brand: BrandConfig): string[] {
+  const defaults = brand.defaultHashtags;
+  if (!Array.isArray(raw)) return [...defaults];
   const tags = raw
     .map((x) => String(x || "").trim())
     .filter(Boolean)
     .map((t) => (t.startsWith("#") ? t : `#${t.replace(/\s+/g, "_")}`))
     .slice(0, 7);
-  return tags.length > 0 ? tags : ["#بادل_مصر", "#AceGearStore", "#PadelEgypt"];
+  return tags.length > 0 ? tags : defaults.slice(0, 4);
+}
+
+function resolveInputBrand(input: {
+  clientId?: string;
+  brandName?: string;
+  brand?: Partial<BrandPromptContext>;
+}): { brandConfig: BrandConfig; brandCtx: BrandPromptContext } {
+  const brandConfig = getBrandConfig(input.clientId || input.brand?.clientId);
+  const overrides: Partial<BrandPromptContext> = {
+    clientId: brandConfig.id,
+    ...(input.brand || {}),
+    ...(input.brandName && !input.brand?.brandName ? { brandName: input.brandName } : {}),
+  };
+  return {
+    brandConfig,
+    brandCtx: resolveBrandContext(overrides),
+  };
 }
 
 export async function generateSmartSocialPost(input: {
   rawNote: string;
   postType: "reel" | "image" | "carousel" | "story";
   brandName?: string;
+  clientId?: string;
+  brand?: Partial<BrandPromptContext>;
 }): Promise<SmartSocialPostResult> {
-  const brand = input.brandName || "Ace Gear Store";
-  const utmUrl = buildUtm(`7oksha_${input.postType}`);
+  const { brandConfig, brandCtx } = resolveInputBrand(input);
+  const composed = composeSkillPrompt("social_post", brandCtx);
+  const utmUrl = buildBrandUtmUrl(brandConfig, `7oksha_${input.postType}`);
 
-  const userPrompt = `المطلوب: اكتب كابشن مصري احترافي لـ ${input.postType} على فيسبوك وإنستجرام لبراند ${brand}.
-الموضوع أو الملاحظة: "${input.rawNote || "معدات بادل وتنس أصلية 100% ومفحوصة قبل الشحن"}"
+  const userPrompt = `المطلوب: اكتب كابشن مصري بشري عالي التفاعل لـ ${input.postType} على فيسبوك وإنستجرام لبراند ${brandCtx.brandName} (${brandCtx.brandNameAr}).
+الموضوع أو الملاحظة: "${input.rawNote || brandCtx.trustProof}"
 
-أرجع JSON فقط بهذا الشكل بالظبط:
+أرجع JSON فقط بهذا الشكل بالظبط (بدون أي رموز ماركداون ** أو # داخل نص الكابشن):
 {
-  "caption": "الكابشن المصري الكامل بفقرات قصيرة وبدون رموز ماركداون",
+  "caption": "الكابشن المصري الكامل بـ 3 فقرات قصيرة (Hook قوي -> فائدة + إثبات ثقة -> Comment-to-DM CTA)",
   "hashtags": ["#هاشتاج1", "#هاشتاج2", "#هاشتاج3", "#هاشتاج4", "#هاشتاج5"],
   "content_pillar": "product_spotlight"
 }`;
 
-  const ai = await callFastJsonAI(SKILL_SOCIAL_STRATEGIST, userPrompt);
+  const ai = await routeFastJson<RawSocialPostPayload>(composed.systemPrompt, userPrompt, {
+    role: "social_post",
+    temperature: 0.7,
+  });
+
   if (ai) {
-    const caption = String(ai.parsed.caption || "").trim();
-    const pillarRaw = String(ai.parsed.content_pillar || "product_spotlight") as ContentPillar;
+    const caption = String(ai.data.caption || "").trim();
+    const pillarRaw = String(ai.data.content_pillar || "product_spotlight") as ContentPillar;
     const contentPillar = VALID_PILLARS.includes(pillarRaw) ? pillarRaw : "product_spotlight";
     if (caption.length >= 20) {
       return {
         caption,
-        hashtags: normalizeHashtags(ai.parsed.hashtags),
+        hashtags: normalizeHashtags(ai.data.hashtags, brandConfig),
         contentPillar,
         utmUrl,
         provider: ai.provider,
@@ -196,8 +126,8 @@ export async function generateSmartSocialPost(input: {
   }
 
   return {
-    caption: `${input.rawNote || `جديد ${brand}`}\n\n✅ أصلي 100% ومفحوص فنياً قبل الشحن\n🚚 شحن مجاني فوق 6,000 ج.م | InstaPay أو عند الاستلام\n📩 اكتب "تفاصيل" في كومنت وهنبعتلك السعر والترشيح الأنسب لمستواك.`,
-    hashtags: ["#بادل_مصر", "#تنس_مصر", "#AceGearStore", "#PadelEgypt", "#بادل"],
+    caption: `${input.rawNote || `جديد ${brandCtx.brandName}`}\n\n✅ ${brandCtx.trustProof}\n🚚 ${brandCtx.shippingRule}\n📩 ${brandCtx.primaryCta}`,
+    hashtags: [...brandConfig.defaultHashtags],
     contentPillar: "product_spotlight",
     utmUrl,
     provider: "fallback-template",
@@ -208,18 +138,26 @@ export async function generateSmartCarousel(input: {
   topic: string;
   slidesCount?: number;
   brandName?: string;
+  clientId?: string;
+  brand?: Partial<BrandPromptContext>;
 }): Promise<SmartCarouselResult> {
   const count = Math.min(7, Math.max(3, input.slidesCount || 5));
-  const brand = input.brandName || "Ace Gear Store";
-  const utmUrl = buildUtm("7oksha_carousel");
+  const { brandConfig, brandCtx } = resolveInputBrand(input);
+  const composed = composeSkillPrompt("social_carousel", brandCtx);
+  const utmUrl = buildBrandUtmUrl(brandConfig, "7oksha_carousel");
 
-  const userPrompt = `المطلوب: صمّم كاروسيل إنستجرام وفيسبوك من ${count} سلايدات بالعربي المصري لبراند ${brand}.
+  const userPrompt = `المطلوب: صمّم كاروسيل إنستجرام وفيسبوك من ${count} سلايدات بالعربي المصري لبراند ${brandCtx.brandName} (${brandCtx.brandNameAr}).
 موضوع الكاروسيل: "${input.topic}"
+
+معمارية السلايدات الإلزامية (ممنوع الحشو والكلام العام):
+- سلايد 1 (Cover): هوك مصري حاد يوقف السكرول (حقيقة معاكسة أو تحذير من غلطة مكلفة أو فجوة فضول) — headline من 3 إلى 6 كلمات + subline يشوّق للسحب.
+- السلايدات 2 إلى ${count - 1} (Value): كل سلايد يقدّم مقارنة عملية، رقم/معيار محدد، مقايضة حقيقية (Trade-off)، أو قاعدة قرار واضحة تساعد المشتري يختار صح فوراً — ممنوع تماماً العبارات الإنشائية العامة.
+- سلايد ${count} (CTA): خلاصة قرار واضحة + دعوة صريحة للحفظ (Save) وكتابة كلمة في كومنت لتفعيل الرد التلقائي (Comment-to-DM).
 
 قواعد صارمة للأطوال عشان التصميم على 1080x1350 يطلع نظيف:
 - headline لكل سلايد: 3 إلى 6 كلمات فقط.
 - subline لكل سلايد: 5 إلى 11 كلمة فقط.
-- badgeText: كلمتين فقط (مثلاً: دليل سريع / الخطوة 1 / احفظ البوست).
+- badgeText: كلمة إلى 3 كلمات فقط (مثلاً: دليل سريع / قاعدة 1 / مقارنة عملية / احفظ البوست).
 
 أرجع JSON فقط بهذا الشكل:
 {
@@ -228,17 +166,21 @@ export async function generateSmartCarousel(input: {
   "slides": [
     { "headline": "عنوان الغلاف القوي", "subline": "سطر فرعي يشوّق للسحب", "badgeText": "دليل سريع" }
   ],
-  "caption": "كابشن مصري قصير للكاروسيل يدعو للحفظ Save والكومنت",
-  "hashtags": ["#بادل_مصر", "#AceGearStore", "#PadelEgypt", "#تنس_مصر"]
+  "caption": "كابشن مصري قصير للكاروسيل يدعو للحفظ Save والكومنت بدون رموز ماركداون",
+  "hashtags": ["#هاشتاج1", "#هاشتاج2", "#هاشتاج3", "#هاشتاج4"]
 }`;
 
-  const ai = await callFastJsonAI(SKILL_SOCIAL_STRATEGIST, userPrompt);
+  const ai = await routeFastJson<RawCarouselPayload>(composed.systemPrompt, userPrompt, {
+    role: "social_carousel",
+    temperature: 0.7,
+  });
+
   if (ai) {
-    const rawSlides = Array.isArray(ai.parsed.slides) ? ai.parsed.slides : [];
+    const rawSlides = Array.isArray(ai.data.slides) ? ai.data.slides : [];
     const slides: SmartCarouselSlide[] = rawSlides
       .slice(0, count)
       .map((s) => {
-        const obj = s as Record<string, unknown>;
+        const obj = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
         return {
           headline: String(obj.headline || "").trim(),
           subline: String(obj.subline || "").trim(),
@@ -247,17 +189,17 @@ export async function generateSmartCarousel(input: {
       })
       .filter((s) => s.headline.length > 0);
 
-    const pillarRaw = String(ai.parsed.content_pillar || "educational") as ContentPillar;
+    const pillarRaw = String(ai.data.content_pillar || "educational") as ContentPillar;
     const contentPillar = VALID_PILLARS.includes(pillarRaw) ? pillarRaw : "educational";
 
     if (slides.length >= 3) {
       return {
-        title: String(ai.parsed.title || input.topic).trim(),
+        title: String(ai.data.title || input.topic).trim(),
         slides,
         caption:
-          String(ai.parsed.caption || "").trim() ||
-          `احفظ البوست ده عشان ترجعله قبل ما تشتري مضربك الجاي 🔖\n📩 اكتب "ترشيح" في كومنت وهنساعدك تختار الأنسب لمستواك.`,
-        hashtags: normalizeHashtags(ai.parsed.hashtags),
+          String(ai.data.caption || "").trim() ||
+          `احفظ البوست ده عشان ترجعله قبل قرارك الجاي 🔖\n📩 ${brandCtx.primaryCta}`,
+        hashtags: normalizeHashtags(ai.data.hashtags, brandConfig),
         contentPillar,
         utmUrl,
         provider: ai.provider,
@@ -268,14 +210,34 @@ export async function generateSmartCarousel(input: {
   return {
     title: input.topic,
     slides: [
-      { headline: input.topic.slice(0, 42), subline: "اسحب لليمين عشان تعرف الخلاصة", badgeText: "دليل سريع" },
-      { headline: "حدد مستوى لعبك", subline: "المبتدئ يحتاج تحكم وراحة والمتقدم يحتاج باور", badgeText: "الخطوة 1" },
-      { headline: "الشكل والوزن", subline: "الدائري للتحكم والماسي لأعلى باور في السماش", badgeText: "الخطوة 2" },
-      { headline: "الفحص والأصالة", subline: "كل قطعة في إيس جير بتعدي فحص فني كامل", badgeText: "ضمان 100%" },
-      { headline: "محتار تختار إيه", subline: "اكتب مستواك في كومنت ونرشّحلك الأنسب فوراً", badgeText: "احفظ البوست" },
+      {
+        headline: input.topic.slice(0, 42),
+        subline: "اسحب لليمين وشوف القاعدة اللي بتوفر فلوسك",
+        badgeText: "دليل سريع",
+      },
+      {
+        headline: "حدد هدف استخدامك الأول",
+        subline: "اختيارك الصح يبدأ من احتياجك الفعلي مش الشكل",
+        badgeText: "قاعدة 1",
+      },
+      {
+        headline: "قارن القيمة مش السعر بس",
+        subline: "الخامة والأصالة تفرق في العمر والنتيجة اليومية",
+        badgeText: "قاعدة 2",
+      },
+      {
+        headline: "راجع دليل الثقة قبل الدفع",
+        subline: brandCtx.trustProof.slice(0, 58),
+        badgeText: brandConfig.theme.defaultCardBadge.slice(0, 20),
+      },
+      {
+        headline: "محتار تختار الأنسب ليك؟",
+        subline: "اكتب تفاصيل استخدامك في كومنت ونرشّحلك فوراً",
+        badgeText: brandConfig.theme.defaultCtaButtonText.slice(0, 24),
+      },
     ],
-    caption: `ملخص سريع عن ${input.topic} 🎾\nاحفظ البوست عشان ترجعله، واكتب "تفاصيل" في كومنت لو عايز ترشيح لمستواك.`,
-    hashtags: ["#بادل_مصر", "#تنس_مصر", "#AceGearStore", "#PadelEgypt"],
+    caption: `ملخص عملي عن ${input.topic}\nاحفظ البوست عشان ترجعله وقت الشراء.\n📩 ${brandCtx.primaryCta}`,
+    hashtags: brandConfig.defaultHashtags.slice(0, 4),
     contentPillar: "educational",
     utmUrl,
     provider: "fallback-template",

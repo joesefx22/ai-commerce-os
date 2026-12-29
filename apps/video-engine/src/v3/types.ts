@@ -1,6 +1,7 @@
 export type VisualArchetype = "cinematic" | "dynamic" | "luxury";
 
 export interface BrandThemeV3 {
+  clientId?: string;
   brandName: string;
   brandNameAr: string;
   primaryColor: string;
@@ -10,6 +11,7 @@ export interface BrandThemeV3 {
   dangerColor: string;
   fontAr: string;
   archetype: VisualArchetype;
+  ctaFooterText?: string;
 }
 
 export interface TimedWordV3 {
@@ -29,6 +31,7 @@ export interface StudioSceneV3 {
   displayMetrics: string[];
   oldPriceDisplay: string;
   ctaDisplay: string;
+  footerText?: string;
   subtitleText: string;
   mediaFile: string;
   mediaType: "image" | "video" | "none";
