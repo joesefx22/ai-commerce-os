@@ -21,14 +21,27 @@ jobs:
           curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/cron/publish-social" \
             -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
 
-      - name: Check Servers, DB, Cloudinary & AI Models Radar
+      - name: Check Servers, DB, Cloudinary & AI Models Radar (Every 6h or Manual)
         env:
           MONITORING_WEBHOOK_SECRET: ${{ secrets.MONITORING_WEBHOOK_SECRET }}
           FORCE_REPORT: ${{ github.event.inputs.force_ops_report }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          MODE="alerts"
-          if [ "$FORCE_REPORT" = "true" ]; then
-            MODE="always"
+          HOUR=$(date -u +%H)
+          MIN=$(date -u +%M)
+          SHOULD_RUN="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            SHOULD_RUN="true"
+          elif [ "$MIN" -lt 30 ] && [ $((10#$HOUR % 6)) -eq 0 ]; then
+            SHOULD_RUN="true"
           fi
-          curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/ops/status?notify=${MODE}" \
-            -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
+          if [ "$SHOULD_RUN" = "true" ]; then
+            MODE="alerts"
+            if [ "$FORCE_REPORT" = "true" ]; then
+              MODE="always"
+            fi
+            curl -fsS "https://ai-commerce-os-core-api.vercel.app/api/ops/status?notify=${MODE}" \
+              -H "x-monitoring-secret: ${MONITORING_WEBHOOK_SECRET}"
+          else
+            echo "Skipping ops status check until next 6h window."
+          fi

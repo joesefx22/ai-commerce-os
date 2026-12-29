@@ -50,7 +50,6 @@ async function ensureDesignerTemplatePublicId(input: {
   const publicIdName = `tpl-v2-${input.role}-${input.slideIndex}-of-${input.totalSlides}`;
   const fullPublicId = `${folder}/${publicIdName}`;
 
-  // فحص سريع هل القالب متكيش على Cloudinary قبل ما نولّده (توفير وقت ومساحة)
   try {
     const check = await fetch(`https://res.cloudinary.com/${cloudName}/image/upload/${fullPublicId}.png`, {
       method: "HEAD",
@@ -58,7 +57,7 @@ async function ensureDesignerTemplatePublicId(input: {
     });
     if (check.ok) return fullPublicId;
   } catch {
-    // will generate below
+    // generate below
   }
 
   const pngBuf = await renderStudioTemplatePng({
@@ -106,7 +105,7 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
   const hasPhoto = Boolean(input.sourcePublicId);
 
   if (hasPhoto && input.sourcePublicId) {
-    const photoUrl = `https://res.cloudinary.com/${cloudName}/image/upload/c_fill,g_auto,w_944,h_640,f_png,q_auto/${input.sourcePublicId}.png`;
+    const photoUrl = `https://res.cloudinary.com/${cloudName}/image/upload/c_fill,g_auto,w_944,h_640,f_jpg,q_auto/${input.sourcePublicId}.jpg`;
     const composedBuf = await renderStudioTemplatePng({
       brandName: theme.brandName,
       primaryHex: theme.primaryHex,
@@ -140,21 +139,21 @@ export async function buildBrandedSocialCardUrl(input: BrandedCardInput): Promis
   }
 
   layers.push(
-    `co_rgb:${theme.textHex},c_fit,w_840,l_text:${ARABIC_FONT}_${hasPhoto ? 54 : 68}_center_line_spacing_12:${sanitizeOverlay(input.headline)}`,
+    `co_rgb:${theme.textHex},c_fit,w_840,l_text:${ARABIC_FONT}_${hasPhoto ? 54 : 66}_center:${sanitizeOverlay(input.headline)}`,
     `fl_layer_apply,g_north,y_${hasPhoto ? 935 : 460}`
   );
 
-  const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("   •   ");
+  const bottomLine = [input.subline, input.priceBadge].filter(Boolean).join("  -  ");
   if (bottomLine) {
     layers.push(
-      `co_rgb:${theme.primaryHex},c_fit,w_820,l_text:${ARABIC_FONT}_${hasPhoto ? 44 : 46}_center_line_spacing_10:${sanitizeOverlay(bottomLine)}`,
+      `co_rgb:${theme.primaryHex},c_fit,w_820,l_text:${ARABIC_FONT}_${hasPhoto ? 44 : 44}_center:${sanitizeOverlay(bottomLine)}`,
       `fl_layer_apply,g_north,y_${hasPhoto ? 1110 : 760}`
     );
   }
 
-  layers.push("f_png,q_auto:good");
+  layers.push("f_jpg,q_auto:good");
 
-  const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${layers.join("/")}/${basePublicId}.png`;
+  const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${layers.join("/")}/${basePublicId}.jpg`;
   return { imageUrl, publicId: basePublicId, width, height };
 }
 
@@ -165,80 +164,80 @@ export async function buildBrandedCarouselUrls(input: {
   const { cloudName } = getCloudinaryConfig();
   const theme = BRAND_THEMES[input.clientId || "ace-gear"] || BRAND_THEMES["ace-gear"];
   const total = input.slides.length;
-  const results: Array<{ imageUrl: string; publicId: string; slideNumber: number }> = [];
 
-  for (let i = 0; i < total; i++) {
-    const s = input.slides[i];
-    const slideNum = i + 1;
-    const role: CardTemplateRole = i === 0 ? "cover" : i === total - 1 ? "cta" : "content";
+  // توليد وتجهيز كل السلايدات بالتوازي لتجنب Timeout على Vercel
+  const results = await Promise.all(
+    input.slides.map(async (s, i) => {
+      const slideNum = i + 1;
+      const role: CardTemplateRole = i === 0 ? "cover" : i === total - 1 ? "cta" : "content";
 
-    const basePublicId = await ensureDesignerTemplatePublicId({
-      theme,
-      role,
-      slideIndex: slideNum,
-      totalSlides: total,
-      watermarkWord: theme.clientId === "am-elixir" ? "LUXURY" : "PRO GUIDE",
-    });
+      const basePublicId = await ensureDesignerTemplatePublicId({
+        theme,
+        role,
+        slideIndex: slideNum,
+        totalSlides: total,
+        watermarkWord: theme.clientId === "am-elixir" ? "LUXURY" : "PRO GUIDE",
+      });
 
-    const layers: string[] = [];
+      const layers: string[] = [];
 
-    if (role === "cover") {
-      if (s.badgeText) {
+      if (role === "cover") {
+        if (s.badgeText) {
+          layers.push(
+            `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_30_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
+            "fl_layer_apply,g_north,y_285"
+          );
+        }
         layers.push(
-          `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_30_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
-          "fl_layer_apply,g_north,y_285"
+          `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_70_center:${sanitizeOverlay(s.headline)}`,
+          "fl_layer_apply,g_north,y_440"
+        );
+        if (s.subline) {
+          layers.push(
+            `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center:${sanitizeOverlay(s.subline)}`,
+            "fl_layer_apply,g_north,y_825"
+          );
+        }
+      } else if (role === "content") {
+        if (s.badgeText) {
+          layers.push(
+            `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_28_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
+            "fl_layer_apply,g_north,y_265"
+          );
+        }
+        layers.push(
+          `co_rgb:${theme.textHex},c_fit,w_800,l_text:${ARABIC_FONT}_62_center:${sanitizeOverlay(s.headline)}`,
+          "fl_layer_apply,g_north,y_400"
+        );
+        if (s.subline) {
+          layers.push(
+            `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center:${sanitizeOverlay(s.subline)}`,
+            "fl_layer_apply,g_north,y_745"
+          );
+        }
+      } else {
+        layers.push(
+          `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_64_center:${sanitizeOverlay(s.headline)}`,
+          "fl_layer_apply,g_north,y_340"
+        );
+        if (s.subline) {
+          layers.push(
+            `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_38_center:${sanitizeOverlay(s.subline)}`,
+            "fl_layer_apply,g_north,y_600"
+          );
+        }
+        const ctaLabel = (s.badgeText || "اكتب تفاصيل في كومنت").slice(0, 28);
+        layers.push(
+          `co_rgb:${theme.bgHex},c_fit,w_580,l_text:${ARABIC_FONT}_38_center:${sanitizeOverlay(ctaLabel)}`,
+          "fl_layer_apply,g_north,y_892"
         );
       }
-      layers.push(
-        `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_74_center_line_spacing_14:${sanitizeOverlay(s.headline)}`,
-        "fl_layer_apply,g_north,y_435"
-      );
-      if (s.subline) {
-        layers.push(
-          `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center_line_spacing_12:${sanitizeOverlay(s.subline)}`,
-          "fl_layer_apply,g_north,y_825"
-        );
-      }
-    } else if (role === "content") {
-      if (s.badgeText) {
-        layers.push(
-          `b_rgb:${theme.primaryHex},co_rgb:${theme.bgHex},l_text:${ARABIC_FONT}_28_center:${sanitizeOverlay(`   ${s.badgeText}   `)}`,
-          "fl_layer_apply,g_north,y_265"
-        );
-      }
-      layers.push(
-        `co_rgb:${theme.textHex},c_fit,w_800,l_text:${ARABIC_FONT}_64_center_line_spacing_14:${sanitizeOverlay(s.headline)}`,
-        "fl_layer_apply,g_north,y_395"
-      );
-      if (s.subline) {
-        layers.push(
-          `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_40_center_line_spacing_14:${sanitizeOverlay(s.subline)}`,
-          "fl_layer_apply,g_north,y_745"
-        );
-      }
-    } else {
-      // Slide الأخير (CTA) — نص الـ CTA ينزل جوه الزر السيان المتوهج بالظبط
-      layers.push(
-        `co_rgb:${theme.textHex},c_fit,w_820,l_text:${ARABIC_FONT}_68_center_line_spacing_14:${sanitizeOverlay(s.headline)}`,
-        "fl_layer_apply,g_north,y_335"
-      );
-      if (s.subline) {
-        layers.push(
-          `co_rgb:CBD5E1,c_fit,w_780,l_text:${ARABIC_FONT}_38_center_line_spacing_12:${sanitizeOverlay(s.subline)}`,
-          "fl_layer_apply,g_north,y_600"
-        );
-      }
-      const ctaLabel = (s.badgeText || "اكتب تفاصيل في كومنت").slice(0, 28);
-      layers.push(
-        `co_rgb:${theme.bgHex},c_fit,w_580,l_text:${ARABIC_FONT}_38_center:${sanitizeOverlay(ctaLabel)}`,
-        "fl_layer_apply,g_north,y_892"
-      );
-    }
 
-    layers.push("f_png,q_auto:good");
-    const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${layers.join("/")}/${basePublicId}.png`;
-    results.push({ imageUrl, publicId: basePublicId, slideNumber: slideNum });
-  }
+      layers.push("f_jpg,q_auto:good");
+      const imageUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${layers.join("/")}/${basePublicId}.jpg`;
+      return { imageUrl, publicId: basePublicId, slideNumber: slideNum };
+    })
+  );
 
   return results;
 }

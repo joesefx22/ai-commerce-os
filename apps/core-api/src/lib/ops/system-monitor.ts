@@ -109,12 +109,24 @@ async function checkVercelResource(): Promise<ResourceHealth> {
     const dailyLimit = 100; // Vercel Hobby limit: 100 deployments / 24h
     const pct = Math.round((dailyDeps / dailyLimit) * 1000) / 10;
 
-    const failedProjects = projects
+    // فلترة لمشاريعك النشطة فقط (تجاهل المشاريع القديمة التجريبية مثل paddle-apps و mn-akher)
+    const customFilter = (process.env.VERCEL_MONITORED_PROJECTS || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const activeProjects = projects.filter((p) => {
+      const n = p.name.toLowerCase();
+      if (customFilter.length > 0) return customFilter.some((f) => n.includes(f));
+      return /(core-api|ace-gear|elixir)/i.test(n);
+    });
+    const monitored = activeProjects.length > 0 ? activeProjects : projects;
+
+    const failedProjects = monitored
       .filter((p) => p.targets?.production?.readyState === "ERROR")
       .map((p) => p.name);
 
-    const projectSummary = projects
-      .slice(0, 4)
+    const projectSummary = monitored
+      .slice(0, 5)
       .map((p) => {
         const st = p.targets?.production?.readyState || "UNKNOWN";
         const icon = st === "READY" ? "✅" : st === "ERROR" ? "🔴" : "🟡";
