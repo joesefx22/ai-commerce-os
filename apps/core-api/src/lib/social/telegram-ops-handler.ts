@@ -13,6 +13,12 @@ import {
   type SocialPostRecord,
 } from "./meta-publisher";
 import { generateSmartCarousel, generateSmartSocialPost, type ContentPillar } from "./social-brain";
+import {
+  buildAdBudgetPlan,
+  checkMetaConnectionReport,
+  fetchMetaInsightsReport,
+  searchMetaAdLibraryReport,
+} from "./meta-intelligence";
 
 export interface TelegramUpdateLike {
   message?: {
@@ -64,7 +70,7 @@ export function shouldHandleOpsOrSocialUpdate(update: TelegramUpdateLike, explic
   if (adminId && chatId !== adminId) return false;
 
   const text = (msg.text || msg.caption || "").trim().replace(/^(\/[a-z_]+)@\w+/i, "$1");
-  if (/^\/(status|models|post|card|carousel|make_reel|social_queue)(\s|$)/i.test(text)) return true;
+  if (/^\/(status|models|post|card|carousel|make_reel|social_queue|meta_check|insights|ads_spy|ad_budget)(\s|$)/i.test(text)) return true;
   if (Boolean(msg.photo?.length || msg.video)) return true;
 
   return false;
@@ -432,6 +438,34 @@ export async function handleOpsAndSocialTelegramUpdate(update: TelegramUpdateLik
         lines.push("", `💬 تحليل آخر ${comments.length} كومنت:`, ...Object.entries(counts).map(([k, v]) => `• ${k}: ${v}`));
       }
       await sendText(chatId, lines.join("\n"));
+      return true;
+    }
+
+    if (/^\/meta_check(\s|$)/i.test(text)) {
+      const report = await checkMetaConnectionReport();
+      await sendText(chatId, report);
+      return true;
+    }
+
+    if (/^\/insights(\s|$)/i.test(text)) {
+      await sendText(chatId, "📊 جاري سحب إحصائيات Facebook و Instagram...");
+      const report = await fetchMetaInsightsReport("ace-gear");
+      await sendText(chatId, report);
+      return true;
+    }
+
+    if (/^\/ads_spy(\s|$)/i.test(text)) {
+      const kw = text.replace(/^\/ads_spy\s*/i, "").trim() || "بادل";
+      await sendText(chatId, `🕵️ جاري فحص إعلانات المنافسين النشطة في مصر لكلمة "${kw}"...`);
+      const report = await searchMetaAdLibraryReport(kw);
+      await sendText(chatId, report);
+      return true;
+    }
+
+    if (/^\/ad_budget(\s|$)/i.test(text)) {
+      const parts = text.replace(/^\/ad_budget\s*/i, "").trim().split(/\s+/).map(Number);
+      const report = buildAdBudgetPlan(parts[0], parts[1], Number.isFinite(parts[2]) ? parts[2] : 120);
+      await sendText(chatId, report);
       return true;
     }
 

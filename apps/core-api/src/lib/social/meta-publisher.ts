@@ -1,3 +1,4 @@
+import { getSupabaseAdmin } from "../db/supabase";
 import { deleteFromCloudinary } from "../media/cloudinary";
 
 const GRAPH_VERSION = "v21.0";
@@ -34,23 +35,31 @@ export interface PublishResult {
   warnings: string[];
 }
 
-function getMetaEnv() {
+export function getMetaCredentials() {
   return {
+    appId: (process.env.META_APP_ID || "").trim(),
+    appSecret: (process.env.META_APP_SECRET || "").trim(),
     pageId: (process.env.META_PAGE_ID || "").trim(),
     igAccountId: (process.env.META_IG_ACCOUNT_ID || "").trim(),
     pageAccessToken: (process.env.META_PAGE_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || "").trim(),
+    adLibraryToken: (process.env.META_AD_LIBRARY_TOKEN || process.env.META_PAGE_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || "").trim(),
   };
-}
-
-function getSupabaseEnv() {
-  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim().replace(/\/$/, "");
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  if (!url || !key) throw new Error("Missing Supabase env vars");
-  return { url, key };
 }
 
 async function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function notifyAdminQuick(text: string) {
+  const token = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatId = (process.env.ADMIN_CHAT_ID || process.env.TELEGRAM_ADMIN_CHAT_ID || process.env.TELEGRAM_CHAT_ID || "").trim();
+  if (!token || !chatId) return;
+  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text }),
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => null);
 }
 
 function buildFullCaption(post: SocialPostRecord): string {
@@ -90,7 +99,6 @@ async function publishToFacebook(post: SocialPostRecord, fullCaption: string, pa
     return data.id;
   }
 
-  // صور متعددة (كاروسيل) على فيسبوك
   if (post.media_items.length > 1) {
     const attachedIds: Array<{ media_fbid: string }> = [];
     for (const item of post.media_items) {
@@ -119,7 +127,6 @@ async function publishToFacebook(post: SocialPostRecord, fullCaption: string, pa
     return feedData.id;
   }
 
-  // صورة واحدة على فيسبوك
   const res = await fetch(`${GRAPH_BASE}/${pageId}/photos`, {
     method: "POST",
     body: new URLSearchParams({
@@ -218,7 +225,6 @@ export async function cleanupPostCloudinaryMedia(mediaItems: SocialMediaItem[]):
   if (!mediaItems || mediaItems.length === 0) return true;
   let allCleaned = true;
   for (const m of mediaItems) {
-    // لا تحذف الـ Canvas الثابت المشترك للنظام
     if (!m.public_id || m.public_id.startsWith("studio-system/")) continue;
     const ok = await deleteFromCloudinary(m.public_id, m.resource_type === "video" ? "video" : "image").catch(() => false);
     if (!ok) allCleaned = false;
@@ -227,11 +233,10 @@ export async function cleanupPostCloudinaryMedia(mediaItems: SocialMediaItem[]):
 }
 
 export async function publishSocialPost(post: SocialPostRecord): Promise<PublishResult> {
-  const { pageId, igAccountId, pageAccessToken } = getMetaEnv();
+  const { pageId, igAccountId, pageAccessToken } = getMetaCredentials();
   const fullCaption = buildFullCaption(post);
   const warnings: string[] = [];
 
-  // لو مفاتيح Meta لسه متضافتش، يعمل Dry Run آمن بدون كسر النظام
   if (!pageAccessToken || (!pageId && !igAccountId)) {
     return {
       mode: "dry_run",
@@ -250,7 +255,6 @@ export async function publishSocialPost(post: SocialPostRecord): Promise<Publish
     igMediaId = await publishToInstagram(post, fullCaption, igAccountId, pageAccessToken);
   }
 
-  // تنظيف Cloudinary تلقائياً بعد تأكيد النشر عشان الباقة المجانية تفضل 0%
   const cleanedCloudinary = await cleanupPostCloudinaryMedia(post.media_items);
 
   return {
@@ -262,16 +266,21 @@ export async function publishSocialPost(post: SocialPostRecord): Promise<Publish
   };
 }
 
-// تصنيف ذكي للكومنتات + درع الحماية (Anti-Ban: سقف ردود في الساعة وتنويع الصياغة)
 const PRICE_REPLIES_EG = [
   "منورنا يا كابتن! بعتنالك السعر وكل التفاصيل في الرسايل دلوقتي 👌",
   "أهلاً بيك! التفاصيل والسعر وصلك في الخاص حالاً 📩",
   "تحت أمرك يا فندم، بعتنالك كل المواصفات والسعر على الخاص ⚡",
+  "نورت الصفحة! شوف الخاص بعتنالك التفاصيل والترشيح الأنسب لمستواك 🎾",
+];
+
+const OBJECTION_REPLIES_EG = [
+  "حقك تسأل يا كابتن! كل قطعة عندنا أصلية 100% ومفحوصة فنياً قبل الشحن — بعتنالك تفاصيل الضمان في الخاص 👌",
+  "سؤال مهم جداً، كل معداتنا أصلية ومفحوصة بالكامل وليك معاينة عند الاستلام. بعتنالك التفاصيل في الخاص 📩",
 ];
 
 const SPAM_PATTERNS = [
   /https?:\/\//i,
-  /تواصل واتس|كسب فلوس|ربح يومي|قروض|forex|crypto/i,
+  /تواصل واتس|كسب فلوس|ربح يومي|قروض|forex|crypto|الربح من الانترنت/i,
 ];
 
 export function classifyCommentIntent(text: string): {
@@ -280,10 +289,10 @@ export function classifyCommentIntent(text: string): {
 } {
   const t = text.trim();
   if (SPAM_PATTERNS.some((rx) => rx.test(t))) return { intent: "spam", isSpam: true };
-  if (/بكام|السعر|تفاصيل|سعره|تكلفة|price|how much|details|خصم/i.test(t)) return { intent: "price_inquiry", isSpam: false };
-  if (/غالي|مضمون|اصلي|أصلي|مستعمل|تقليد|ضمان/i.test(t)) return { intent: "objection", isSpam: false };
-  if (/مشكلة|اتأخر|تأخير|مكسور|عيب|رجع|استرجاع|سيء/i.test(t)) return { intent: "complaint", isSpam: false };
-  if (/مقاس|وزن|كربون|شحن|توصيل|متاح|موجود|فين/i.test(t)) return { intent: "product_question", isSpam: false };
+  if (/بكام|السعر|تفاصيل|سعره|تكلفة|price|how much|details|خصم|ترشيح/i.test(t)) return { intent: "price_inquiry", isSpam: false };
+  if (/غالي|مضمون|اصلي|أصلي|مستعمل|تقليد|ضمان|شرخ|مضروب/i.test(t)) return { intent: "objection", isSpam: false };
+  if (/مشكلة|اتأخر|تأخير|مكسور|عيب|رجع|استرجاع|سيء|نصب/i.test(t)) return { intent: "complaint", isSpam: false };
+  if (/مقاس|وزن|كربون|شحن|توصيل|متاح|موجود|فين|عنوان/i.test(t)) return { intent: "product_question", isSpam: false };
   if (/عاش|جامد|ممتاز|تحفة|ما شاء الله|🔥|👏|❤️/i.test(t)) return { intent: "praise", isSpam: false };
   return { intent: "other", isSpam: false };
 }
@@ -296,19 +305,30 @@ export async function handleIncomingMetaComment(input: {
   authorId?: string;
   authorName?: string;
   commentText: string;
-}): Promise<{ action: "hidden" | "replied" | "logged" | "rate_limited"; intent: string }> {
-  const { url, key } = getSupabaseEnv();
-  const { pageAccessToken } = getMetaEnv();
+}): Promise<{ action: "hidden" | "replied" | "logged" | "escalated" | "rate_limited"; intent: string }> {
+  const db = getSupabaseAdmin();
+  const { pageAccessToken, pageId } = getMetaCredentials();
   const clientId = input.clientId || "ace-gear";
+
+  // تجاهل تعليقات الصفحة نفسها عشان ميعملش Loop لا نهائي
+  if (input.authorId && pageId && input.authorId === pageId) {
+    return { action: "logged", intent: "other" };
+  }
+
   const { intent, isSpam } = classifyCommentIntent(input.commentText);
 
-  // فحص سقف الردود في آخر ساعة (درع Anti-Ban: حد أقصى 25 رد/ساعة)
-  const oneHourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
-  const countRes = await fetch(
-    `${url}/rest/v1/social_comments?select=id&client_id=eq.${encodeURIComponent(clientId)}&status=eq.replied&created_at=gte.${encodeURIComponent(oneHourAgo)}`,
-    { headers: { apikey: key, Authorization: `Bearer ${key}` } }
-  );
-  const recentReplies = countRes.ok ? ((await countRes.json()) as unknown[]).length : 0;
+  // درع Anti-Ban: سقف 25 رد تلقائي في الساعة
+  let recentReplies = 0;
+  if (db) {
+    const oneHourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
+    const { count } = await db
+      .from("social_comments")
+      .select("id", { count: "exact", head: true })
+      .eq("client_id", clientId)
+      .eq("status", "replied")
+      .gte("created_at", oneHourAgo);
+    recentReplies = count ?? 0;
+  }
 
   let status: "pending" | "replied" | "escalated" | "hidden" | "ignored" = "pending";
   let publicReply: string | null = null;
@@ -316,59 +336,96 @@ export async function handleIncomingMetaComment(input: {
   let isHidden = false;
 
   if (isSpam && pageAccessToken) {
-    await fetch(`${GRAPH_BASE}/${input.commentId}`, {
-      method: "POST",
-      body: new URLSearchParams({ is_hidden: "true", access_token: pageAccessToken }),
-    }).catch(() => null);
+    const hideEndpoint =
+      input.platform === "instagram"
+        ? `${GRAPH_BASE}/${input.commentId}?hide=true`
+        : `${GRAPH_BASE}/${input.commentId}`;
+    const hideBody =
+      input.platform === "instagram"
+        ? new URLSearchParams({ access_token: pageAccessToken })
+        : new URLSearchParams({ is_hidden: "true", access_token: pageAccessToken });
+    await fetch(hideEndpoint, { method: "POST", body: hideBody }).catch(() => null);
     isHidden = true;
     status = "hidden";
   } else if (intent === "complaint") {
     status = "escalated";
-  } else if ((intent === "price_inquiry" || intent === "product_question") && pageAccessToken && recentReplies < 25) {
-    publicReply = PRICE_REPLIES_EG[Math.floor(Math.random() * PRICE_REPLIES_EG.length)];
-    const repRes = await fetch(`${GRAPH_BASE}/${input.commentId}/comments`, {
+    await notifyAdminQuick(
+      `🚨 تنبيه شكوى في كومنت (${input.platform})\n👤 ${input.authorName || "عميل"}:\n"${input.commentText}"\n⚠️ محتاج تدخل بشري سريع.`
+    );
+  } else if (
+    (intent === "price_inquiry" || intent === "product_question" || intent === "objection") &&
+    pageAccessToken &&
+    recentReplies < 25
+  ) {
+    // تأخير بشري بسيط (2-5 ثواني) عشان السلوك يبان طبيعي لخوارزمية ميتا
+    await sleep(2000 + Math.floor(Math.random() * 3000));
+
+    const pool = intent === "objection" ? OBJECTION_REPLIES_EG : PRICE_REPLIES_EG;
+    publicReply = pool[Math.floor(Math.random() * pool.length)];
+
+    const replyPath =
+      input.platform === "instagram"
+        ? `${GRAPH_BASE}/${input.commentId}/replies`
+        : `${GRAPH_BASE}/${input.commentId}/comments`;
+    const replyParam = input.platform === "instagram" ? "message" : "message";
+
+    const repRes = await fetch(replyPath, {
       method: "POST",
-      body: new URLSearchParams({ message: publicReply, access_token: pageAccessToken }),
+      body: new URLSearchParams({ [replyParam]: publicReply, access_token: pageAccessToken }),
+      signal: AbortSignal.timeout(15000),
     }).catch(() => null);
+
     if (repRes?.ok) {
       status = "replied";
-      // إرسال Private Reply (DM) على الكومنت
+      // إرسال Private Reply (DM) مرتبط بالكومنت (مدعوم رسمياً لـ Facebook وInstagram عبر messages API)
       const dmText =
-        "أهلاً بيك في Ace Gear Store! كل معداتنا أصلية 100% ومفحوصة قبل الشحن، والشحن مجاني فوق 6,000 ج.م. ابعتلي اسم المضرب أو مقاسك وهبعتلك السعر المتاح حالياً فوراً.";
-      const dmRes = await fetch(`${GRAPH_BASE}/${input.commentId}/private_replies`, {
-        method: "POST",
-        body: new URLSearchParams({ message: dmText, access_token: pageAccessToken }),
-      }).catch(() => null);
-      dmSent = Boolean(dmRes?.ok);
+        "أهلاً بيك في Ace Gear Store 🎾 كل معدات البادل والتنس عندنا أصلية 100% ومفحوصة فنياً قبل الشحن، والشحن مجاني فوق 6,000 ج.م (InstaPay أو عند الاستلام). قولّي بتدور على مضرب ولا حذاء ومستوى لعبك إيه عشان أرشّحلك الأنسب بالأسعار المتاحة حالياً!";
+
+      if (input.platform === "facebook") {
+        const dmRes = await fetch(`${GRAPH_BASE}/${input.commentId}/private_replies`, {
+          method: "POST",
+          body: new URLSearchParams({ message: dmText, access_token: pageAccessToken }),
+          signal: AbortSignal.timeout(15000),
+        }).catch(() => null);
+        dmSent = Boolean(dmRes?.ok);
+      } else if (input.platform === "instagram" && pageId) {
+        const dmRes = await fetch(`${GRAPH_BASE}/${pageId}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipient: { comment_id: input.commentId },
+            message: { text: dmText },
+            access_token: pageAccessToken,
+          }),
+          signal: AbortSignal.timeout(15000),
+        }).catch(() => null);
+        dmSent = Boolean(dmRes?.ok);
+      }
     }
   }
 
-  // تسجيل الكومنت في Supabase لدراسة أسئلة واعتراضات السوق لاحقاً
-  await fetch(`${url}/rest/v1/social_comments`, {
-    method: "POST",
-    headers: {
-      apikey: key,
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-      Prefer: "resolution=ignore-duplicates",
-    },
-    body: JSON.stringify({
-      client_id: clientId,
-      platform: input.platform,
-      meta_comment_id: input.commentId,
-      meta_post_id: input.postId || null,
-      author_id: input.authorId || null,
-      author_name: input.authorName || null,
-      comment_text: input.commentText,
-      intent,
-      public_reply: publicReply,
-      dm_sent: dmSent,
-      is_hidden: isHidden,
-      status,
-    }),
-  }).catch(() => null);
+  if (db) {
+    await db.from("social_comments").upsert(
+      {
+        client_id: clientId,
+        platform: input.platform,
+        meta_comment_id: input.commentId,
+        meta_post_id: input.postId || null,
+        author_id: input.authorId || null,
+        author_name: input.authorName || null,
+        comment_text: input.commentText,
+        intent,
+        public_reply: publicReply,
+        dm_sent: dmSent,
+        is_hidden: isHidden,
+        status,
+      },
+      { onConflict: "meta_comment_id", ignoreDuplicates: true }
+    );
+  }
 
-  if (recentReplies >= 25 && (intent === "price_inquiry" || intent === "product_question")) {
+  if (intent === "complaint") return { action: "escalated", intent };
+  if (recentReplies >= 25 && (intent === "price_inquiry" || intent === "product_question" || intent === "objection")) {
     return { action: "rate_limited", intent };
   }
   return {
